@@ -175,6 +175,7 @@ app.use('/api/school', schoolRoutes);
 app.use('/api/device-binding', deviceBindingRoutes);
 app.use('/api/sba', sbaRoutes);
 app.use('/api/sba-v2', sbaV2Routes);
+app.use('/api/bece-mocks', require('./routes/beceMockRoutes'));
 
 app.use("/api/subjects", subjectRoutes);
 app.use("/api/question-sources", questionSourceRoutes);
