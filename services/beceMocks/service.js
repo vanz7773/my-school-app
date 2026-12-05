@@ -195,6 +195,19 @@ exports.report = async (user, examId, query) => {
     history.push({ examId: older._id, name: older.name, mockNumber: older.mockNumber, status: older.status, ...comparable.summary,
       students: comparable.students.map(row => ({ studentId: row.studentId, aggregate: row.aggregate, average: row.complete ? row.average : null })) });
   }
+  if (query.classId && result.students.length) {
+    const roster = await Student.find({ ...a.scope(user), _id: { $in: result.students.map(row => row.studentId) } })
+      .select('profilePicture profilePictureThumbnail user')
+      .populate({ path: 'user', select: 'profilePicture', match: a.scope(user) })
+      .lean();
+    const photos = new Map(roster.map(student => [
+      str(student),
+      student.profilePicture || student.user?.profilePicture || student.profilePictureThumbnail || '',
+    ]));
+    for (const student of result.students) {
+      student.profilePicture = photos.get(str(student.studentId)) || '';
+    }
+  }
   if (query.classId && query.includeFeeArrears === 'true') await attachFeeArrears(user, exam, result.students);
   return { exam: summary(exam, ids), ...result, history };
 };
