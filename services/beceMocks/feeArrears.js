@@ -1,3 +1,4 @@
+const Student = require('../../models/Student');
 const School = require('../../models/School');
 const { TermBill } = require('../../models/allModels');
 const { getEffectivePermissions } = require('../../middlewares/permissionMiddleware');
@@ -16,7 +17,11 @@ async function attachFeeArrears(user, exam, students) {
   const cutoff = period(exam.termName, exam.academicYear);
   if (cutoff === null) return;
 
-  const bills = await TermBill.find({ school: user.school, student: { $in: students.map(student => student.studentId) } })
+  const roster = await Student.find({ school: user.school, _id: { $in: students.map(student => student.studentId) } })
+    .select('isExemptFromTermFees').lean();
+  const feeStatus = new Map(roster.map(student => [String(student._id), student.isExemptFromTermFees === true]));
+  const liableIds = roster.filter(student => !student.isExemptFromTermFees).map(student => student._id);
+  const bills = await TermBill.find({ school: user.school, student: { $in: liableIds } })
     .select('student term academicYear totalAmount totalPaid balance billingMode payments.amount')
     .sort({ updatedAt: -1, _id: -1 })
     .lean();
@@ -37,7 +42,10 @@ async function attachFeeArrears(user, exam, students) {
     itemsByStudent.set(studentId, items);
   }
   for (const student of students) {
-    const items = itemsByStudent.get(String(student.studentId)) ?? [];
+    const exempt = feeStatus.get(String(student.studentId));
+    if (exempt === undefined) continue;
+    student.schoolFeesExempt = exempt;
+    const items = exempt ? [] : itemsByStudent.get(String(student.studentId)) ?? [];
     items.sort((left, right) => period(left.term, left.academicYear) - period(right.term, right.academicYear));
     student.schoolFeesArrears = items;
     student.schoolFeesArrearsPesewas = items.reduce((total, item) => total + item.amountPesewas, 0);

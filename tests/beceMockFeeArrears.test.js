@@ -1,6 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { attachFeeArrears } = require('../services/beceMocks/feeArrears');
+const Student = require('../models/Student');
 const School = require('../models/School');
 const { TermBill } = require('../models/allModels');
 
@@ -8,6 +9,10 @@ test('mock fee arrears sum paid-down historical and current bills for the author
   t.mock.method(School, 'findById', id => {
     assert.equal(id, 'school-a');
     return { select: () => ({ lean: async () => ({ name: 'Mega Serene International School', schoolType: 'Private' }) }) };
+  });
+  t.mock.method(Student, 'find', filter => {
+    assert.deepEqual(filter, { school: 'school-a', _id: { $in: ['student-a', 'student-b', 'student-c'] } });
+    return { select: () => ({ lean: async () => [{ _id: 'student-a' }, { _id: 'student-b' }, { _id: 'student-c', isExemptFromTermFees: true }] }) };
   });
   const bill = (term, academicYear, totalAmount, paid = 0) => ({
     student: 'student-a', term, academicYear, totalAmount, payments: [{ amount: paid }],
@@ -23,11 +28,13 @@ test('mock fee arrears sum paid-down historical and current bills for the author
       { ...bill('Term 1', '2025-2026', 99), billingMode: 'daily-variable' },
     ] }) }) };
   });
-  const students = [{ studentId: 'student-a' }, { studentId: 'student-b' }];
+  const students = [{ studentId: 'student-a' }, { studentId: 'student-b' }, { studentId: 'student-c' }];
   await attachFeeArrears({ school: 'school-a', role: 'teacher' }, { termName: 'Term 2', academicYear: '2026-2027' }, students);
   assert.deepEqual(students[0].schoolFeesArrears, [
     { term: 'Term 2', academicYear: '2025-2026', amountPesewas: 3000 },
     { term: 'Term 2', academicYear: '2026-2027', amountPesewas: 12450 },
   ]);
-  assert.deepEqual(students.map(student => student.schoolFeesArrearsPesewas), [15450, 0]);
+  assert.equal(students[2].schoolFeesExempt, true);
+  assert.deepEqual(students[2].schoolFeesArrears, []);
+  assert.deepEqual(students.map(student => student.schoolFeesArrearsPesewas), [15450, 0, 0]);
 });
