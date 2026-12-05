@@ -5,9 +5,11 @@ const wrap = fn => async (req, res) => {
 };
 exports.context = wrap(req => service.context(req.user));
 exports.list = wrap(req => service.list(req.user, req.query));
-exports.create = wrap(req => service.create(req.user, req.body));
 exports.marks = wrap(req => service.marks(req.user, req.params.examId, req.query));
 exports.saveMarks = wrap(req => service.saveMarks(req.user, req.params.examId, req.body));
 exports.report = wrap(req => service.report(req.user, req.params.examId, req.query));
 exports.status = wrap(req => service.setStatus(req.user, req.params.examId, req.body));
 exports.syncRoster = wrap(req => service.syncRoster(req.user, req.params.examId));
+
+exports.entry = wrap(req => service.entry(req.user, req.query));
+exports.saveEntry = wrap(req => service.saveEntry(req.user, req.body));

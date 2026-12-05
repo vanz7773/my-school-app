@@ -2,6 +2,7 @@ const Mock = require('../../models/BeceMock');
 const Sheet = require('../../models/BeceMockSheet');
 const Student = require('../../models/Student');
 const Term = require('../../models/term');
+const Class = require('../../models/Class');
 const a = require('./access');
 const g = require('./grading');
 const str = value => String(value?._id || value);
@@ -29,36 +30,6 @@ async function snapshot(user, classes, session) {
   if (students.length > 5000) a.fail(400, 'The mock cohort exceeds 5,000 students.');
   return students.map(student => ({ student: student._id, class: student.class, name: student.user?.name || [student.surname, student.otherNames].filter(Boolean).join(' ') || 'Student', admissionNumber: student.admissionNumber || '' }));
 }
-exports.create = async (user, body) => {
-  a.admin(user); a.only(body, ['termId', 'mockNumber', 'examDate', 'classIds']); a.id(body.termId);
-  if (!Number.isInteger(body.mockNumber) || body.mockNumber < 1 || body.mockNumber > 100) a.fail(400, 'Mock number must be 1–100.');
-  if (!Array.isArray(body.classIds) || !body.classIds.length || body.classIds.length > 50 || new Set(body.classIds).size !== body.classIds.length) a.fail(400, 'Select distinct Basic 9 classes.');
-  body.classIds.forEach(a.id);
-  const date = new Date(body.examDate);
-  if (typeof body.examDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(body.examDate) || !Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== body.examDate) a.fail(400, 'Enter a valid examination date.');
-  return a.transaction(async session => {
-    const term = await Term.findOne({ ...a.scope(user), _id: body.termId }).session(session);
-    if (!term) a.fail(404, 'Term not found.');
-    const today = new Date(); today.setUTCHours(0, 0, 0, 0);
-    const end = new Date(term.endDate); end.setUTCHours(23, 59, 59, 999);
-    if (end < today) a.fail(400, 'Create mocks for a current or upcoming term. Historical results remain available in their original mock.');
-    const start = new Date(term.startDate); start.setUTCHours(0, 0, 0, 0);
-    if (date < start || date > end) a.fail(400, 'The examination date must fall within the selected term.');
-    const access = await a.allowedClasses(user, session);
-    const classes = body.classIds.map(id => access.classes.find(cls => str(cls) === id));
-    if (classes.some(cls => !cls)) a.fail(400, 'Only this school’s Basic 9 classes can be selected.');
-    const definitions = classes.map(cls => {
-      const subjects = [...new Map((cls.subjects || []).filter(Boolean).map(subject => [str(subject), { subject: subject._id, name: subject.name, coreKey: g.coreKey(subject.name) || g.coreKey(subject.shortName) }])).values()];
-      if (subjects.length < 6 || g.coreKeys.some(key => subjects.filter(subject => subject.coreKey === key).length !== 1) || subjects.filter(subject => !subject.coreKey).length < 2) a.fail(400, `${className(cls)}: assign English, Mathematics, Social Studies, Science and at least two other distinct subjects before creating the mock.`);
-      return { class: cls._id, name: className(cls), subjects };
-    });
-    const roster = await snapshot(user, classes, session);
-    if (!roster.length) a.fail(400, 'No active students are enrolled in these Basic 9 classes.');
-    const [exam] = await Mock.create([{ ...a.scope(user), name: `BECE Mock ${body.mockNumber}`, mockNumber: body.mockNumber, term: term._id, termName: term.term, academicYear: term.academicYear, examDate: date, classes: definitions, roster, createdBy: user._id }], { session });
-    await a.audit(user, exam, 'mock.created', { students: roster.length, classIds: body.classIds }, session);
-    return { exam: summary(exam) };
-  });
-};
 exports.syncRoster = async (user, examId) => {
   a.admin(user);
   return a.transaction(async session => {
@@ -91,13 +62,14 @@ exports.marks = async (user, examId, query) => {
   const sheet = await Sheet.findOne({ ...a.scope(user), exam: exam._id, class: query.classId, subject: query.subjectId }).lean();
   return { exam: summary(exam, [query.classId]), revision: sheet?.revision || 0, records: sheetRecords(exam, cls, sheet) };
 };
-exports.saveMarks = async (user, examId, body) => {
+function validatedMarks(body) {
   a.only(body, ['classId', 'subjectId', 'expectedRevision', 'records']); a.id(body.classId); a.id(body.subjectId);
   if (!Number.isSafeInteger(body.expectedRevision) || body.expectedRevision < 0 || !Array.isArray(body.records) || !body.records.length || body.records.length > 1000) a.fail(400, 'Supply the sheet revision and 1–1,000 student marks.');
   const seen = new Set();
   const incoming = body.records.map(row => { a.only(row, ['studentId', 'score']); a.id(row.studentId); if (seen.has(row.studentId)) a.fail(400, 'Duplicate student mark.'); seen.add(row.studentId); return { student: row.studentId, scoreHundredths: g.scoreUnits(row.score) }; });
-  return a.transaction(async session => {
-    const exam = await a.examFor(user, examId, session);
+  return incoming;
+}
+async function commitMarks(user, exam, body, incoming, session) {
     await a.authorize(user, exam, body.classId, body.subjectId, session);
     if (exam.status !== 'open') a.fail(409, 'Published mock marks are locked. An administrator must reopen the mock for corrections.');
     await Mock.updateOne({ ...a.scope(user), _id: exam._id, status: 'open' }, { $inc: { revision: 1 } }, { session });
@@ -116,7 +88,74 @@ exports.saveMarks = async (user, examId, body) => {
     }
     const cls = exam.classes.find(item => str(item.class) === body.classId);
     return { revision: sheet?.revision || 0, records: sheetRecords(exam, cls, sheet) };
+
+}
+exports.saveMarks = async (user, examId, body) => {
+  const incoming = validatedMarks(body);
+  return a.transaction(async session => commitMarks(user, await a.examFor(user, examId, session), body, incoming, session));
+};
+
+function definitionFor(cls) {
+  return { class: cls._id, name: className(cls), subjects: [...new Map((cls.subjects || []).filter(Boolean).map(subject => [str(subject), { subject: subject._id, name: subject.name, coreKey: g.coreKey(subject.name) || g.coreKey(subject.shortName) }])).values()] };
+}
+async function prepareEntry(user, coordinates, session) {
+  a.id(coordinates.termId); a.id(coordinates.classId); a.id(coordinates.subjectId);
+  const mockNumber = Number(coordinates.mockNumber);
+  if (!Number.isInteger(mockNumber) || mockNumber < 1 || mockNumber > 100) a.fail(400, 'Select a mock number from 1 to 100.');
+  const term = await Term.findOne({ ...a.scope(user), _id: coordinates.termId }).session(session || null);
+  if (!term) a.fail(404, 'Term not found.');
+  const access = await a.allowedClasses(user, session);
+  const cls = access.classes.find(item => str(item) === coordinates.classId);
+  if (!cls || !(cls.subjects || []).some(subject => str(subject) === coordinates.subjectId)) a.fail(403, 'Select an assigned Basic 9 class and its subject.');
+  if (user.role === 'teacher' && !(access.teacher?.subjects || []).some(subject => str(subject) === coordinates.subjectId)) a.fail(403, 'You are not assigned to teach this subject.');
+  let exam = await Mock.findOne({ ...a.scope(user), academicYear: term.academicYear, mockNumber }).session(session || null);
+  if (exam && str(exam.term) !== str(term)) a.fail(409, `Mock ${mockNumber} is already recorded for ${exam.termName} in this academic year. Select that term or a different mock number.`);
+  const today = new Date(); today.setUTCHours(0, 0, 0, 0);
+  const canExtend = new Date(term.endDate) >= today && (!exam || exam.status === 'open');
+  if (!exam && !canExtend) a.fail(409, 'This term has ended. Current class enrolment cannot be used to start a historical mock.');
+  if (!exam) exam = { name: `BECE Mock ${mockNumber}`, mockNumber, academicYear: term.academicYear, term: term._id, termName: term.term, examDate: today < new Date(term.startDate) ? term.startDate : today, status: 'open', classes: [], roster: [], gradingVersion: 'school-bece-90-v1' };
+  let snapshotClass = exam.classes.find(item => str(item.class) === str(cls));
+  if (!snapshotClass && !canExtend) a.fail(409, 'This class has no original cohort in the locked or historical mock.');
+  let added = 0, subjectsAdded = 0;
+  if (canExtend) {
+    const definition = definitionFor(cls);
+    if (!snapshotClass) { exam.classes.push(definition); snapshotClass = exam.classes[exam.classes.length - 1]; subjectsAdded = definition.subjects.length; }
+    else for (const subject of definition.subjects) if (!snapshotClass.subjects.some(item => str(item.subject) === str(subject.subject))) { snapshotClass.subjects.push(subject); subjectsAdded++; }
+    const known = new Set(exam.roster.map(row => str(row.student)));
+    const roster = await snapshot(user, [cls], session || null);
+    const additions = roster.filter(row => !known.has(str(row.student)));
+    exam.roster.push(...additions); added = additions.length;
+  }
+  if (!snapshotClass.subjects.some(subject => str(subject.subject) === coordinates.subjectId)) a.fail(403, 'Subject is not in this mock class.');
+  return { exam, term, cls: snapshotClass, canExtend, added, subjectsAdded };
+}
+exports.entry = async (user, query) => {
+  const prepared = await prepareEntry(user, query);
+  const sheet = prepared.exam._id ? await Sheet.findOne({ ...a.scope(user), exam: prepared.exam._id, class: query.classId, subject: query.subjectId }).lean() : null;
+  return { exam: { ...summary(prepared.exam, [query.classId]), _id: prepared.exam._id || '' }, revision: sheet?.revision || 0, records: sheetRecords(prepared.exam, prepared.cls, sheet) };
+};
+exports.saveEntry = async (user, body) => {
+  a.only(body, ['termId', 'mockNumber', 'classId', 'subjectId', 'expectedRevision', 'records']);
+  const markBody = { classId: body.classId, subjectId: body.subjectId, expectedRevision: body.expectedRevision, records: body.records };
+  const incoming = validatedMarks(markBody);
+  const save = () => a.transaction(async session => {
+    const prepared = await prepareEntry(user, body, session);
+    let exam = prepared.exam;
+    if (!exam._id) {
+      if (!incoming.some(row => row.scoreHundredths !== null)) a.fail(400, 'Enter at least one score before saving.');
+      // The server prepares the whole Basic 9 cohort; no administrator setup is needed.
+      const classes = (await Class.find(a.scope(user)).populate('subjects', 'name shortName').session(session).lean()).filter(cls => g.isBasic9(cls.name));
+      const roster = await snapshot(user, classes, session);
+      [exam] = await Mock.create([{ ...a.scope(user), ...exam, classes: classes.map(definitionFor), roster, createdBy: user._id }], { session });
+      await a.audit(user, exam, 'mock.started_from_marks', { mockNumber: exam.mockNumber, term: exam.term, students: roster.length }, session);
+    } else if (prepared.added || prepared.subjectsAdded) {
+      exam.revision += 1; await exam.save({ session });
+      await a.audit(user, exam, 'cohort.updated_from_entry', { classId: body.classId, studentsAdded: prepared.added, subjectsAdded: prepared.subjectsAdded }, session);
+    }
+    const result = await commitMarks(user, exam, markBody, incoming, session);
+    return { ...result, exam: summary(exam, [body.classId]) };
   });
+  try { return await save(); } catch (error) { if (error.code !== 11000) throw error; return save(); }
 };
 async function calculate(user, exam, classIds, session) {
   const sheets = await Sheet.find({ ...a.scope(user), exam: exam._id, class: { $in: classIds } }).session(session || null).lean();

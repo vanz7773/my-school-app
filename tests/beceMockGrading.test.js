@@ -20,7 +20,10 @@ test('a blank subject cannot silently become zero or produce a premature aggrega
  const pending=g.studentResult(subjects.map(subject=>subject.subjectId==='french'?{...subject,score:null}:subject));
  assert.equal(pending.aggregate,null);assert.equal(pending.complete,false);assert.equal(pending.markedSubjects,6);
  const zero=g.studentResult(subjects.map(subject=>({...subject,score:0})));assert.equal(zero.aggregate,54);
- assert.equal(g.studentResult(subjects.filter(subject=>subject.coreKey!=='science')).aggregate,null);
+ const missingCore=g.studentResult(subjects.filter(subject=>subject.coreKey!=='science'));
+ assert.equal(missingCore.aggregate,null);assert.equal(missingCore.complete,false);
+ const tooFewOthers=g.studentResult(subjects.filter(subject=>subject.coreKey || subject.subjectId==='french'));
+ assert.equal(tooFewOthers.aggregate,null);assert.equal(tooFewOthers.complete,false);
 });
 test('Basic 9 and its JHS3 equivalents accept streams and reject other year levels',()=>{
  for(const name of ['BASIC 9','Basic 9A','BS9','B9 B','JHS 3','JSS3C'])assert.equal(g.isBasic9(name),true,name);

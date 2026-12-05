@@ -14,7 +14,7 @@ English, Mathematics, Social Studies and Science are compulsory. Add the two sma
 - BeceMockSheet: school/exam/class/subject unique sheet, per-student score hundredths, revision and actor. One student mark per sheet is enforced by the service.
 - BeceMockAudit: school/exam/actor, action, original/new mark values and timestamps; no edit/delete endpoint.
 
-All creation is administrator-only. Only school-scoped Basic 9 / BS9 / B9 / JHS3 / JSS3 classes and streams qualify. Class subjects must contain exactly one of each compulsory subject and at least two others. Global Subject definitions are referenced only through school-scoped Class.subjects. Current active class enrolment forms the initial cohort, rather than excluding stale student-year metadata. Creating mocks for expired terms is blocked. Saved mock cohorts/subjects/names remain historical snapshots.
+Mocks start automatically on the first valid subject-teacher score save; administrators do not create them. Only school-scoped Basic 9 / BS9 / B9 / JHS3 / JSS3 classes and streams qualify. Marks can be entered as subjects become configured; final results require exactly one of each compulsory subject and at least two others. Global Subject definitions are referenced only through school-scoped Class.subjects. Current active class enrolment forms the initial cohort, rather than excluding stale student-year metadata. Creating mocks for expired terms is blocked. Saved names and original classes remain historical snapshots. New current-term subjects can be added during entry without deleting existing subject marks. Mock numbers are unique within an academic year; use the original term or another number if a number already belongs to another term.
 
 ## API
 
@@ -24,14 +24,15 @@ Prefix `/api/bece-mocks`. Responses use `{ success: true, ...data }` and errors 
 | --- | --- | --- |
 | GET | `/context` | Admin/teacher; authorized Basic 9 classes, allowed teacher subjects, school terms, grading bands |
 | GET | `/` | Admin/teacher; page/limit (1–100), optional termId; returns items/total/page/limit |
-| POST | `/` | Admin; `{mockNumber,termId,examDate:'YYYY-MM-DD',classIds:[]}` |
+| GET | `/entry` | Teacher/admin; termId, mockNumber, classId, subjectId; read-only sheet preview, no record creation |
+| POST | `/entry/marks` | Teacher/admin; `{termId,mockNumber,classId,subjectId,expectedRevision,records:[{studentId,score:number|null}]}`; starts shared mock on first nonblank save |
 | GET | `/:examId/marks` | Admin/assigned subject teacher; required classId + subjectId; returns exam/revision/records |
 | POST | `/:examId/marks` | `{classId,subjectId,expectedRevision,records:[{studentId,score:number|null}]}` |
 | GET | `/:examId/report` | Admin/teacher authorized for the class; optional classId; returns exam/students/subjects/summary/history |
 | PATCH | `/:examId/status` | Admin; `{status:'open'|'published'}` |
 | POST | `/:examId/roster` | Admin; add current students while open and configured term not expired |
 
-Teacher class access follows existing Teacher.assignedClasses or Class teacher references, within the authenticated school. Mark entry additionally requires Teacher.subjects AND current Class.subjects membership. Authorization is rechecked for every marks request. Teachers cannot publish/reopen, create cohorts or add students. Reports contain only authorized classes, including in previous-mock comparisons; lists omit unauthorized student rosters.
+Teacher class access follows existing Teacher.assignedClasses or Class teacher references, within the authenticated school. Mark entry additionally requires Teacher.subjects AND current Class.subjects membership. Authorization is rechecked for every marks request. Teachers cannot publish/reopen or supply cohorts. Direct entry automatically snapshots the school’s Basic 9 cohort on first save, and adds current late enrolments when saving an open current-term sheet. GET previews never persist changes. Reports contain only authorized classes, including in previous-mock comparisons; lists omit unauthorized student rosters.
 
 ## Integrity
 
@@ -43,7 +44,7 @@ New models: `models/BeceMock.js`, `BeceMockSheet.js`, `BeceMockAudit.js`.
 Services: `services/beceMocks/{access,grading,service}.js`.
 Controller/routes: `controllers/beceMockController.js`, `routes/beceMockRoutes.js`; registered in `server.js`.
 
-Four grading/level unit tests and nine real isolated local replica-set integration checks passed, including roles, tenant isolation, subject authorization, multi-stream teachers, score validation, aggregates, missing marks, publishing/reopening, history, late enrolment, revoked permissions and simultaneous edits. No production database was used.
+Four grading/level unit tests and eight real isolated local replica-set integration checks passed, including roles, tenant isolation, subject authorization, multi-stream teachers, score validation, aggregates, missing marks, publishing/reopening, history, late enrolment, revoked permissions and simultaneous first saves/conflicting edits. No administrator creation route is exposed. No production database was used.
 
 Reproduce grading: `node --test tests/beceMockGrading.test.js`.
 Integration: `BECE_TEST_URI='mongodb://127.0.0.1:27184/?replicaSet=beceTest' node --test tests/beceMocks.integration.test.js`.

@@ -29,7 +29,7 @@ function gradeScore(score) {
 function studentResult(subjects) {
   const marked = subjects.filter(item => item.score !== null && item.score !== undefined);
   const scored = subjects.map(item => ({ ...item, ...gradeScore(item.score) }));
-  const complete = scored.length >= 6 && marked.length === scored.length;
+  const complete = scored.length >= 6 && marked.length === scored.length && coreKeys.every(key => scored.filter(item => item.coreKey === key).length === 1) && scored.filter(item => !item.coreKey).length >= 2;
   const cores = coreKeys.map(key => scored.find(item => item.coreKey === key));
   const others = scored.filter(item => !item.coreKey && item.grade !== null).sort((a, b) => a.grade - b.grade || b.score - a.score || a.name.localeCompare(b.name));
   const canAggregate = complete && cores.every(item => item?.grade !== null && item?.grade !== undefined) && others.length >= 2;

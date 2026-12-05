@@ -4,11 +4,12 @@ const c = require('../controllers/beceMockController');
 router.use(protect, restrictTo('admin', 'teacher'));
 router.get('/context', c.context);
 router.get('/', c.list);
+router.get('/entry', c.entry);
+router.post('/entry/marks', c.saveEntry);
 router.get('/:examId/marks', c.marks);
 router.post('/:examId/marks', c.saveMarks);
 router.get('/:examId/report', c.report);
-router.use(restrictTo('admin'));
-router.post('/', c.create);
-router.patch('/:examId/status', c.status);
-router.post('/:examId/roster', c.syncRoster);
+// Restrict actual administrative operations, not unmatched teacher URLs.
+router.patch('/:examId/status', restrictTo('admin'), c.status);
+router.post('/:examId/roster', restrictTo('admin'), c.syncRoster);
 module.exports = router;
