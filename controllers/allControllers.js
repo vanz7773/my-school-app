@@ -1,3 +1,4 @@
+const { getBillOutstandingBalance } = require('../utils/termBillBalance');
 const { formatSmsDate } = require('../utils/smsDates');
 const mongoose = require('mongoose');
 const { FeeTemplate, TermBill, Parent, Payment } = require('../models/allModels');
@@ -64,30 +65,6 @@ const getPreviousFeePeriod = (term, academicYear) => {
     term: `Term ${termNumber - 1}`,
     academicYear: `${yearStart}-${yearStart + 1}`
   };
-};
-
-const getBillOutstandingBalance = (bill) => {
-  if (isDailyVariableMode(bill?.billingMode || bill?.termFeeBillingMode)) {
-    return 0;
-  }
-
-  const totalAmount = Number(bill?.totalAmount) || 0;
-  const hasPaymentRows = Array.isArray(bill?.payments) && bill.payments.length > 0;
-  const totalPaid = hasPaymentRows
-    ? bill.payments.reduce((sum, payment) => sum + (Number(payment?.amount) || 0), 0)
-    : Number(bill?.totalPaid) || 0;
-  const calculatedBalance = Math.max(0, totalAmount - totalPaid);
-  const storedBalance = Number(bill?.balance);
-
-  if (hasPaymentRows) {
-    return calculatedBalance;
-  }
-
-  if (Number.isFinite(storedBalance) && storedBalance > 0) {
-    return Math.max(0, storedBalance);
-  }
-
-  return calculatedBalance;
 };
 
 const buildPreviousArrearsMap = async ({

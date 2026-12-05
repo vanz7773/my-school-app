@@ -1,0 +1,29 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { attachFeeArrears } = require('../services/beceMocks/feeArrears');
+const School = require('../models/School');
+const { TermBill } = require('../models/allModels');
+
+test('mock fee arrears sum paid-down historical and current bills for the authorized roster', async t => {
+  t.mock.method(School, 'findById', id => {
+    assert.equal(id, 'school-a');
+    return { select: () => ({ lean: async () => ({ name: 'Mega Serene International School', schoolType: 'Private' }) }) };
+  });
+  const bill = (term, academicYear, totalAmount, paid = 0) => ({
+    student: 'student-a', term, academicYear, totalAmount, payments: [{ amount: paid }],
+  });
+  t.mock.method(TermBill, 'find', filter => {
+    assert.deepEqual(filter, { school: 'school-a', student: { $in: ['student-a', 'student-b'] } });
+    return { select: () => ({ sort: () => ({ lean: async () => [
+      bill('Term 3', '2026-2027', 999),
+      bill('Term 2', '2026-2027', 200, 75.50),
+      bill('Term 2', '2026-2027', 300),
+      bill('Term 1', '2026-2027', 100, 100),
+      bill('Term 2', '2025-2026', 40, 10),
+      { ...bill('Term 1', '2025-2026', 99), billingMode: 'daily-variable' },
+    ] }) }) };
+  });
+  const students = [{ studentId: 'student-a' }, { studentId: 'student-b' }];
+  await attachFeeArrears({ school: 'school-a', role: 'teacher' }, { termName: 'Term 2', academicYear: '2026-2027' }, students);
+  assert.deepEqual(students.map(student => student.schoolFeesArrearsPesewas), [15450, 0]);
+});

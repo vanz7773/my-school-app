@@ -1,0 +1,40 @@
+const School = require('../../models/School');
+const { TermBill } = require('../../models/allModels');
+const { getEffectivePermissions } = require('../../middlewares/permissionMiddleware');
+const { getBillOutstandingBalance } = require('../../utils/termBillBalance');
+
+function period(term, academicYear) {
+  const year = String(academicYear).match(/^\s*(\d{4})/);
+  const number = String(term).match(/^\s*(?:term\s*)?([1-3])\s*$/i);
+  return year && number ? Number(year[1]) * 10 + Number(number[1]) : null;
+}
+
+async function attachFeeArrears(user, exam, students) {
+  if (!students.length || (user.role === 'admin' && !getEffectivePermissions(user).canViewFees)) return;
+  const school = await School.findById(user.school).select('name schoolType').lean();
+  if (school?.name?.trim().replace(/\s+/g, ' ').toLowerCase() !== 'mega serene international school' || school.schoolType === 'Government') return;
+  const cutoff = period(exam.termName, exam.academicYear);
+  if (cutoff === null) return;
+
+  const bills = await TermBill.find({ school: user.school, student: { $in: students.map(student => student.studentId) } })
+    .select('student term academicYear totalAmount totalPaid balance billingMode payments.amount')
+    .sort({ updatedAt: -1, _id: -1 })
+    .lean();
+
+  const seen = new Set();
+  const totals = new Map();
+  for (const bill of bills) {
+    const order = period(bill.term, bill.academicYear);
+    if (order === null || order > cutoff) continue;
+    const studentId = String(bill.student);
+    const key = `${studentId}:${order}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    totals.set(studentId, (totals.get(studentId) ?? 0) + Math.round(getBillOutstandingBalance(bill) * 100));
+  }
+  for (const student of students) {
+    student.schoolFeesArrearsPesewas = totals.get(String(student.studentId)) ?? 0;
+  }
+}
+
+module.exports = { attachFeeArrears };

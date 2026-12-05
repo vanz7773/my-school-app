@@ -1,3 +1,4 @@
+const { attachFeeArrears } = require('./feeArrears');
 const Mock = require('../../models/BeceMock');
 const Sheet = require('../../models/BeceMockSheet');
 const Student = require('../../models/Student');
@@ -194,6 +195,7 @@ exports.report = async (user, examId, query) => {
     history.push({ examId: older._id, name: older.name, mockNumber: older.mockNumber, status: older.status, ...comparable.summary,
       students: comparable.students.map(row => ({ studentId: row.studentId, aggregate: row.aggregate, average: row.complete ? row.average : null })) });
   }
+  if (query.classId && query.includeFeeArrears === 'true') await attachFeeArrears(user, exam, result.students);
   return { exam: summary(exam, ids), ...result, history };
 };
 exports.setStatus = async (user, examId, body) => {
