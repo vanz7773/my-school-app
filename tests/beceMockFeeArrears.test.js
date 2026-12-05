@@ -25,5 +25,9 @@ test('mock fee arrears sum paid-down historical and current bills for the author
   });
   const students = [{ studentId: 'student-a' }, { studentId: 'student-b' }];
   await attachFeeArrears({ school: 'school-a', role: 'teacher' }, { termName: 'Term 2', academicYear: '2026-2027' }, students);
+  assert.deepEqual(students[0].schoolFeesArrears, [
+    { term: 'Term 2', academicYear: '2025-2026', amountPesewas: 3000 },
+    { term: 'Term 2', academicYear: '2026-2027', amountPesewas: 12450 },
+  ]);
   assert.deepEqual(students.map(student => student.schoolFeesArrearsPesewas), [15450, 0]);
 });

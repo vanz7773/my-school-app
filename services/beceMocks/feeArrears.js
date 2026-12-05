@@ -22,7 +22,7 @@ async function attachFeeArrears(user, exam, students) {
     .lean();
 
   const seen = new Set();
-  const totals = new Map();
+  const itemsByStudent = new Map();
   for (const bill of bills) {
     const order = period(bill.term, bill.academicYear);
     if (order === null || order > cutoff) continue;
@@ -30,10 +30,17 @@ async function attachFeeArrears(user, exam, students) {
     const key = `${studentId}:${order}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    totals.set(studentId, (totals.get(studentId) ?? 0) + Math.round(getBillOutstandingBalance(bill) * 100));
+    const amountPesewas = Math.round(getBillOutstandingBalance(bill) * 100);
+    if (amountPesewas <= 0) continue;
+    const items = itemsByStudent.get(studentId) ?? [];
+    items.push({ term: bill.term, academicYear: bill.academicYear, amountPesewas });
+    itemsByStudent.set(studentId, items);
   }
   for (const student of students) {
-    student.schoolFeesArrearsPesewas = totals.get(String(student.studentId)) ?? 0;
+    const items = itemsByStudent.get(String(student.studentId)) ?? [];
+    items.sort((left, right) => period(left.term, left.academicYear) - period(right.term, right.academicYear));
+    student.schoolFeesArrears = items;
+    student.schoolFeesArrearsPesewas = items.reduce((total, item) => total + item.amountPesewas, 0);
   }
 }
 
