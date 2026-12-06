@@ -1,3 +1,5 @@
+const Teacher = require('../models/Teacher');
+const { attachFeeArrears } = require('../services/beceMocks/feeArrears');
 const { orderReportSubjects } = require('../services/reportSubjectOrder');
 const { getTermStudents, resolveReportClass } = require('../services/sbaReportHistory');
 const Term = require('../models/term');
@@ -43,9 +45,9 @@ exports.getClassReportCards = async (req, res) => {
     }
 
     classId = await resolveReportClass(req);
-    const classDoc = await Class.findOne({ _id: classId, school: schoolId }).select("name displayName stream").lean();
+    const classDoc = await Class.findOne({ _id: classId, school: schoolId }).select("name displayName stream teachers classTeacher coClassTeacher").lean();
     if (!classDoc) return res.status(404).json({ message: 'Class not found' });
-    const reportTerm = await Term.findOne({ _id: termId, school: schoolId }).select('endDate').lean();
+    const reportTerm = await Term.findOne({ _id: termId, school: schoolId }).select('endDate term academicYear').lean();
     const className = classDoc.displayName || (classDoc.stream ? `${classDoc.name}${classDoc.stream}` : classDoc.name) || "";
     const allSbaRecords = await SbaRecord.find({ school: schoolId, class: classId, term: termId })
       .populate("subject", "name subjectName code").sort({ updatedAt: -1 }).lean();
@@ -212,6 +214,26 @@ exports.getClassReportCards = async (req, res) => {
 
     // Re-sort alphabetically for display consistency (optional, but standard)
     reportCards.sort((a, b) => a.studentInfo.name.localeCompare(b.studentInfo.name));
+
+    if (req.query.includeFeeArrears === 'true' && reportTerm && toIdString(req.user.school) === schoolId) {
+      let canViewClassFees = req.user.role === 'admin';
+      if (req.user.role === 'teacher') {
+        const teacher = await Teacher.findOne({ school: schoolId, user: req.user._id }).select('assignedClasses').lean();
+        const assigned = teacher?.assignedClasses?.some(id => toIdString(id) === classId);
+        const rostered = [...(classDoc.teachers || []), classDoc.classTeacher, classDoc.coClassTeacher]
+          .some(id => toIdString(id) === toIdString(req.user._id));
+        canViewClassFees = Boolean(teacher && (assigned || rostered));
+      }
+
+      if (canViewClassFees) {
+        const feeRows = reportCards.map(report => ({ studentId: report.studentInfo.studentDocId }));
+        await attachFeeArrears(req.user, { termName: reportTerm.term, academicYear: reportTerm.academicYear }, feeRows);
+        reportCards.forEach((report, index) => {
+          const { schoolFeesExempt, schoolFeesArrears, schoolFeesArrearsPesewas } = feeRows[index];
+          Object.assign(report, { schoolFeesExempt, schoolFeesArrears, schoolFeesArrearsPesewas });
+        });
+      }
+    }
 
     return res.status(200).json({
       success: true,
