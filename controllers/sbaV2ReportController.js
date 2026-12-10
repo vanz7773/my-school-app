@@ -1,3 +1,4 @@
+const { isPreschool, isClassTeacher, readObservations } = require('../services/preschoolObservations');
 const Teacher = require('../models/Teacher');
 const { attachFeeArrears } = require('../services/beceMocks/feeArrears');
 const { orderReportSubjects } = require('../services/reportSubjectOrder');
@@ -214,6 +215,13 @@ exports.getClassReportCards = async (req, res) => {
 
     // Re-sort alphabetically for display consistency (optional, but standard)
     reportCards.sort((a, b) => a.studentInfo.name.localeCompare(b.studentInfo.name));
+
+    if ((req.user.role === 'admin' || isClassTeacher(req.user, classDoc)) && [classDoc.name, className].some(isPreschool)) {
+      const observations = await readObservations(schoolId, classId, termId);
+      for (const report of reportCards) {
+        report.studentInfo.preschoolObservations = observations.get(report.studentInfo.studentDocId) || [];
+      }
+    }
 
     if (req.query.includeFeeArrears === 'true' && reportTerm && toIdString(req.user.school) === schoolId) {
       let canViewClassFees = req.user.role === 'admin';

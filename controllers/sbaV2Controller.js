@@ -1,3 +1,4 @@
+const { isPreschool, isClassTeacher, readObservations } = require('../services/preschoolObservations');
 const { getTermStudents } = require('../services/sbaReportHistory');
 const fs = require("fs");
 const multer = require("multer");
@@ -493,7 +494,7 @@ exports.getSubjectMarks = async (req, res) => {
     const studentDocs = await getTermStudents({ schoolId, classId, termId });
 
     const students = studentDocs.filter(s => s.user); // Ensure user is not null
-    const classObj = await Class.findById(classId).select("name displayName stream").lean();
+    const classObj = await Class.findOne({ _id: classId, school: schoolId }).select("name displayName stream classTeacher").lean();
     const className = classObj?.displayName || (classObj?.stream ? `${classObj.name}${classObj.stream}` : classObj?.name) || "";
     
     console.log(`Found ${students.length} students in Student collection for class ${classId}`);
@@ -578,6 +579,11 @@ exports.getSubjectMarks = async (req, res) => {
         promotedTo: existingComments.promotedTo || "",
       };
     });
+
+    if (isClassTeacher(req.user, classObj) && [classObj.name, classObj.displayName].some(isPreschool)) {
+      const observations = await readObservations(schoolId, classId, termId);
+      for (const record of mergedRecords) record.preschoolObservations = observations.get(record.studentDocId) || [];
+    }
 
     // Sort by student name
     mergedRecords.sort((a, b) => (a.studentName || "").localeCompare(b.studentName || ""));

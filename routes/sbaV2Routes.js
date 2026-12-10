@@ -4,6 +4,8 @@ const sbaV2Controller = require("../controllers/sbaV2Controller");
 const sbaV2ReportController = require("../controllers/sbaV2ReportController");
 const { protect, restrictTo } = require("../middlewares/authMiddleware");
 
+router.put('/observations', protect, restrictTo('teacher'), require('../services/preschoolObservations').saveObservations);
+
 // GET /api/v1/sba-v2/marks
 router.get("/marks", protect, restrictTo("teacher", "admin", "superadmin"), sbaV2Controller.getSubjectMarks);
 
