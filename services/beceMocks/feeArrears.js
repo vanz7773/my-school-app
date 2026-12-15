@@ -10,7 +10,7 @@ function period(term, academicYear) {
   return year && number ? Number(year[1]) * 10 + Number(number[1]) : null;
 }
 
-async function attachFeeArrears(user, exam, students) {
+async function attachFeeArrears(user, exam, students, { includeNextTerm = false } = {}) {
   if (!students.length || (user.role === 'admin' && !getEffectivePermissions(user).canViewFees)) return;
   const school = await School.findById(user.school).select('name schoolType').lean();
   if (school?.name?.trim().replace(/\s+/g, ' ').toLowerCase() !== 'mega serene international school' || school.schoolType === 'Government') return;
@@ -26,15 +26,23 @@ async function attachFeeArrears(user, exam, students) {
     .sort({ updatedAt: -1, _id: -1 })
     .lean();
 
+  const nextTerm = cutoff % 10 === 3 ? cutoff + 8 : cutoff + 1;
+  const nextTermFees = new Map();
   const seen = new Set();
   const itemsByStudent = new Map();
   for (const bill of bills) {
     const order = period(bill.term, bill.academicYear);
-    if (order === null || order > cutoff) continue;
+    if (order === null || (order > cutoff && !(includeNextTerm && order === nextTerm))) continue;
     const studentId = String(bill.student);
     const key = `${studentId}:${order}`;
     if (seen.has(key)) continue;
     seen.add(key);
+    if (order === nextTerm) {
+      if (bill.billingMode !== 'daily-variable' && Number.isFinite(bill.totalAmount) && bill.totalAmount >= 0) {
+        nextTermFees.set(studentId, Math.round(bill.totalAmount * 100));
+      }
+      continue;
+    }
     const amountPesewas = Math.round(getBillOutstandingBalance(bill) * 100);
     if (amountPesewas <= 0) continue;
     const items = itemsByStudent.get(studentId) ?? [];
@@ -45,6 +53,8 @@ async function attachFeeArrears(user, exam, students) {
     const exempt = feeStatus.get(String(student.studentId));
     if (exempt === undefined) continue;
     student.schoolFeesExempt = exempt;
+    const nextTermFee = nextTermFees.get(String(student.studentId));
+    if (!exempt && nextTermFee !== undefined) student.nextTermFeePesewas = nextTermFee;
     const items = exempt ? [] : itemsByStudent.get(String(student.studentId)) ?? [];
     items.sort((left, right) => period(left.term, left.academicYear) - period(right.term, right.academicYear));
     student.schoolFeesArrears = items;

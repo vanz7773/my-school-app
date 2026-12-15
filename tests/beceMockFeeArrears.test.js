@@ -37,4 +37,15 @@ test('mock fee arrears sum paid-down historical and current bills for the author
   assert.equal(students[2].schoolFeesExempt, true);
   assert.deepEqual(students[2].schoolFeesArrears, []);
   assert.deepEqual(students.map(student => student.schoolFeesArrearsPesewas), [15450, 0, 0]);
+  assert.equal(students[0].nextTermFeePesewas, undefined);
+  await attachFeeArrears(
+    { school: 'school-a', role: 'teacher' },
+    { termName: 'Term 2', academicYear: '2026-2027' },
+    students,
+    { includeNextTerm: true }
+  );
+  assert.equal(students[0].nextTermFeePesewas, 99900);
+  assert.equal(students[1].nextTermFeePesewas, undefined);
+  assert.equal(students[2].nextTermFeePesewas, undefined);
+  assert.equal(students[0].schoolFeesArrearsPesewas, 15450);
 });

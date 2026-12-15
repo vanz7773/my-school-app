@@ -235,10 +235,10 @@ exports.getClassReportCards = async (req, res) => {
 
       if (canViewClassFees) {
         const feeRows = reportCards.map(report => ({ studentId: report.studentInfo.studentDocId }));
-        await attachFeeArrears(req.user, { termName: reportTerm.term, academicYear: reportTerm.academicYear }, feeRows);
+        await attachFeeArrears(req.user, { termName: reportTerm.term, academicYear: reportTerm.academicYear }, feeRows, { includeNextTerm: true });
         reportCards.forEach((report, index) => {
-          const { schoolFeesExempt, schoolFeesArrears, schoolFeesArrearsPesewas } = feeRows[index];
-          Object.assign(report, { schoolFeesExempt, schoolFeesArrears, schoolFeesArrearsPesewas });
+          const { schoolFeesExempt, schoolFeesArrears, schoolFeesArrearsPesewas, nextTermFeePesewas } = feeRows[index];
+          Object.assign(report, { schoolFeesExempt, schoolFeesArrears, schoolFeesArrearsPesewas, nextTermFeePesewas });
         });
       }
     }
