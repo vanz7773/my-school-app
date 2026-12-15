@@ -208,7 +208,7 @@ exports.report = async (user, examId, query) => {
       student.profilePicture = photos.get(str(student.studentId)) || '';
     }
   }
-  if (query.classId && query.includeFeeArrears === 'true') await attachFeeArrears(user, exam, result.students);
+  if (query.classId && query.includeFeeArrears === 'true') await attachFeeArrears(user, exam, result.students, { includeNextTerm: true });
   return { exam: summary(exam, ids), ...result, history };
 };
 exports.setStatus = async (user, examId, body) => {
