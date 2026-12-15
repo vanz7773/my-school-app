@@ -28,6 +28,7 @@ async function attachFeeArrears(user, exam, students, { includeNextTerm = false 
 
   const nextTerm = cutoff % 10 === 3 ? cutoff + 8 : cutoff + 1;
   const nextTermFees = new Map();
+  const currentTermFees = new Map();
   const seen = new Set();
   const itemsByStudent = new Map();
   for (const bill of bills) {
@@ -37,11 +38,15 @@ async function attachFeeArrears(user, exam, students, { includeNextTerm = false 
     const key = `${studentId}:${order}`;
     if (seen.has(key)) continue;
     seen.add(key);
+    const fixedFeePesewas = bill.billingMode !== 'daily-variable' && Number.isFinite(bill.totalAmount) && bill.totalAmount >= 0
+      ? Math.round(bill.totalAmount * 100)
+      : undefined;
     if (order === nextTerm) {
-      if (bill.billingMode !== 'daily-variable' && Number.isFinite(bill.totalAmount) && bill.totalAmount >= 0) {
-        nextTermFees.set(studentId, Math.round(bill.totalAmount * 100));
-      }
+      if (fixedFeePesewas !== undefined) nextTermFees.set(studentId, fixedFeePesewas);
       continue;
+    }
+    if (includeNextTerm && order === cutoff && fixedFeePesewas !== undefined) {
+      currentTermFees.set(studentId, fixedFeePesewas);
     }
     const amountPesewas = Math.round(getBillOutstandingBalance(bill) * 100);
     if (amountPesewas <= 0) continue;
@@ -53,7 +58,7 @@ async function attachFeeArrears(user, exam, students, { includeNextTerm = false 
     const exempt = feeStatus.get(String(student.studentId));
     if (exempt === undefined) continue;
     student.schoolFeesExempt = exempt;
-    const nextTermFee = nextTermFees.get(String(student.studentId));
+    const nextTermFee = nextTermFees.get(String(student.studentId)) ?? currentTermFees.get(String(student.studentId));
     if (!exempt && nextTermFee !== undefined) student.nextTermFeePesewas = nextTermFee;
     const items = exempt ? [] : itemsByStudent.get(String(student.studentId)) ?? [];
     items.sort((left, right) => period(left.term, left.academicYear) - period(right.term, right.academicYear));
