@@ -110,7 +110,7 @@ exports.createStudent = async (req, res) => {
     };
 
     if (classId) {
-      const selectedClass = await Class.findById(classId);
+      const selectedClass = await Class.findOne({ _id: classId, school: req.user.school });
       if (!selectedClass) return res.status(404).json({ message: 'Class not found' });
       studentData.class = classId;
     }
@@ -323,7 +323,7 @@ exports.updateStudent = async (req, res) => {
     }
 
     if (classId) {
-      const selectedClass = await Class.findById(classId);
+      const selectedClass = await Class.findOne({ _id: classId, school: req.user.school });
       if (!selectedClass) return res.status(404).json({ message: 'Class not found' });
       student.class = classId;
     }
@@ -345,6 +345,7 @@ exports.updateStudent = async (req, res) => {
       await user.save();
     }
 
+    enrollmentController.clearEnrollmentCache(req.user.school);
     res.json({ message: 'Student updated successfully', student });
   } catch (err) {
     console.error('❌ Error updating student:', err);
@@ -433,12 +434,13 @@ exports.assignStudentToClass = async (req, res) => {
     const student = await Student.findOne({ _id: id, school: req.user.school });
     if (!student) return res.status(404).json({ message: 'Student not found' });
 
-    const selectedClass = await Class.findById(classId);
+    const selectedClass = await Class.findOne({ _id: classId, school: req.user.school });
     if (!selectedClass) return res.status(404).json({ message: 'Class not found' });
 
     student.class = classId;
     await student.save();
 
+    enrollmentController.clearEnrollmentCache(req.user.school);
     res.json({ message: 'Student assigned to class successfully', student });
   } catch (err) {
     console.error('❌ Error assigning class:', err);
@@ -694,6 +696,9 @@ exports.bulkCreateStudents = async (req, res) => {
         };
 
         if (classId) {
+          if (!allClasses.some(cls => String(cls._id) === String(classId))) {
+            throw new Error('Class not found in your school.');
+          }
           studentData.class = classId;
         } else if (className) {
           const lookupName = String(className).toLowerCase().trim();

@@ -66,7 +66,7 @@ exports.activate = async (user, campaignId) => {
     if (!campaign) c.fail(404, 'Campaign not found.');
     if (campaign.status === 'closed') c.fail(409, 'Closed campaigns cannot be activated.');
     if (campaign.status === 'active') return { campaign, chargesGenerated: 0, alreadyActive: true };
-    const { chargesGenerated: count, eligibleStudents } = await require('./roster').ensureCharges(user, campaign, session);
+    const { chargesGenerated: count, eligibleStudents } = await require('./roster').ensureCharges(user, campaign, session, undefined, { syncEnrollment: true });
     if (!eligibleStudents) c.fail(409, 'No eligible enrolled students match the campaign classes and academic year.');
     campaign.status = 'active'; campaign.activatedBy = user._id; campaign.activatedAt = new Date();
     await campaign.save({ session });

@@ -5,6 +5,7 @@ const Student = require('../models/Student');
 const Class = require('../models/Class');
 const School = require('../models/School');
 const Notification = require('../models/Notification');
+const { clearEnrollmentCache } = require('./enrollmentController');
 
 // ✅ Admin-only: Set geofence using Polygon coordinates
 exports.setGeofence = async (req, res) => {
@@ -90,13 +91,14 @@ exports.createStudent = async (req, res) => {
     };
 
     if (classId) {
-      const selectedClass = await Class.findById(classId);
+      const selectedClass = await Class.findOne({ _id: classId, school: req.user.school });
       if (!selectedClass) return res.status(404).json({ message: 'Class not found' });
       studentData.class = classId;
     }
 
     const student = new Student(studentData);
     await student.save();
+    clearEnrollmentCache(req.user.school);
 
     try {
       const admins = await User.find({ role: 'admin', school: req.user.school }).select('_id');
@@ -173,7 +175,7 @@ exports.updateStudent = async (req, res) => {
     student.academicYear = academicYear;
 
     if (classId) {
-      const selectedClass = await Class.findById(classId);
+      const selectedClass = await Class.findOne({ _id: classId, school: req.user.school });
       if (!selectedClass) return res.status(404).json({ message: 'Class not found' });
       student.class = classId;
     }
@@ -219,7 +221,7 @@ exports.assignStudentToClass = async (req, res) => {
     const student = await Student.findOne({ _id: id, school: req.user.school });
     if (!student) return res.status(404).json({ message: 'Student not found' });
 
-    const selectedClass = await Class.findById(classId);
+    const selectedClass = await Class.findOne({ _id: classId, school: req.user.school });
     if (!selectedClass) return res.status(404).json({ message: 'Class not found' });
 
     student.class = classId;

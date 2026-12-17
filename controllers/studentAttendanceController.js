@@ -122,10 +122,7 @@ const cache = new SimpleCache();
 const CACHE_KEYS = {
   CLASS: (id) => `class:${id}`,
   TERM: (id, schoolId) => `term:${id}:${schoolId}`,
-  STUDENTS_BY_CLASS: (classId, schoolId) => `students:class:${classId}:${schoolId}`,
   FEE_CONFIG: (schoolId) => `feeConfig:${schoolId}`,
-  DAILY_BREAKDOWN: (classId, termId, week) => `daily:${classId}:${termId}:${week}`,
-  WEEKLY_SUMMARY: (classId, termId, week) => `weekly:${classId}:${termId}:${week}`
 };
 
 const DEFAULT_DAYS = { M: 'notmarked', T: 'notmarked', W: 'notmarked', TH: 'notmarked', F: 'notmarked' };
@@ -197,20 +194,11 @@ const fetchCriticalData = async (schoolId, classId, termId, userId) => {
       return feeConfig;
     })(),
 
-    // 🎯 CACHED STUDENTS QUERY WITH LEAN & PROJECTION
-    (async () => {
-      const cacheKey = CACHE_KEYS.STUDENTS_BY_CLASS(classId, schoolId);
-      let students = cache.get(cacheKey);
-      if (!students) {
-        students = await Student.find({ class: classId, school: schoolId })
-          .select('_id class parent parentIds user isExemptFromFeedingFee customFeedingFeeAmount')
-          .populate('class', 'name level')
-          .populate('user', 'name')
-          .lean();
-        if (students.length > 0) cache.set(cacheKey, students);
-      }
-      return students;
-    })()
+    Student.find({ class: classId, school: schoolId })
+      .select('_id class parent parentIds user isExemptFromFeedingFee customFeedingFeeAmount')
+      .populate('class', 'name level')
+      .populate('user', 'name')
+      .lean(),
   ]);
 
   return { classDoc, term, feeConfig, classStudents };
@@ -600,10 +588,6 @@ const processAttendanceJob = async (jobData) => {
 
       await session.commitTransaction();
 
-      // 🎯 CACHE INVALIDATION
-      cache.del(CACHE_KEYS.DAILY_BREAKDOWN(classId, termId, weekNumber));
-      cache.del(CACHE_KEYS.WEEKLY_SUMMARY(classId, termId, weekNumber));
-
       // 🎯 BACKGROUND PROCESSING - Non-blocking notifications
       sendNotificationsInBackground(changedStudents, schoolId, classId, termId, weekNumber, userId);
 
@@ -683,13 +667,6 @@ const getDailyBreakdown = async (req, res) => {
     const weekNumber = normalizeWeek(weekParam ?? week);
     if (!weekNumber) return res.status(400).json({ message: 'Invalid week/weekNumber' });
 
-    // 🎯 CACHE LAYER - Check cache first
-    const cacheKey = CACHE_KEYS.DAILY_BREAKDOWN(classId, termId, weekNumber);
-    const cachedResult = cache.get(cacheKey);
-    if (cachedResult) {
-      return res.json(cachedResult);
-    }
-
     // 🎯 DATABASE OPTIMIZATIONS - Aggregation pipeline for better performance
     const result = await Student.aggregate([
       {
@@ -744,9 +721,6 @@ const getDailyBreakdown = async (req, res) => {
       }
     ]);
 
-    // 🎯 CACHE LAYER - Store result
-    cache.set(cacheKey, result);
-
     res.json(result);
   } catch (error) {
     console.error('❌ getDailyBreakdown error:', error);
@@ -767,13 +741,6 @@ const getWeeklySummary = async (req, res) => {
     const weekNumber = normalizeWeek(weekParam ?? week);
     if (!weekNumber) return res.status(400).json({ message: 'Invalid week/weekNumber' });
 
-    // 🎯 CACHE LAYER - Check cache first
-    const cacheKey = CACHE_KEYS.WEEKLY_SUMMARY(classId, termId, weekNumber);
-    const cachedResult = cache.get(cacheKey);
-    if (cachedResult) {
-      return res.json(cachedResult);
-    }
-
     // 🎯 DATABASE OPTIMIZATIONS - Lean query with projection
     const summary = await StudentAttendance.find({
       school: req.user.school,
@@ -785,14 +752,31 @@ const getWeeklySummary = async (req, res) => {
       .populate('student', 'name')
       .lean();
 
+    const selectedTerm = await Term.findOne({ _id: termId, school: req.user.school }).select('startDate endDate').lean();
+    const now = new Date();
+    const termEnd = selectedTerm?.endDate && new Date(selectedTerm.endDate);
+    if (termEnd) termEnd.setUTCHours(23, 59, 59, 999);
+    if (classId && selectedTerm?.startDate && new Date(selectedTerm.startDate) <= now && termEnd && termEnd >= now) {
+      const students = await Student.find({ class: classId, school: req.user.school, status: { $nin: ['graduated', 'withdrawn'] } })
+        .select('_id user').populate('user', 'name').lean();
+      const recorded = new Set(summary.map(row => String(row.student?._id || row.student)));
+      for (const student of students) {
+        if (!recorded.has(String(student._id))) {
+          summary.push({
+            student: { _id: student._id, name: student.user?.name },
+            days: { ...DEFAULT_DAYS },
+            totalPresent: 0,
+            weekNumber,
+          });
+        }
+      }
+    }
+
     const result = {
       week: String(weekParam ?? week ?? weekNumber),
       weekNumber,
       summary
     };
-
-    // 🎯 CACHE LAYER - Store result
-    cache.set(cacheKey, result);
 
     res.json(result);
   } catch (error) {
@@ -951,9 +935,6 @@ const initializeWeek = async (req, res) => {
 
     // 🎯 BULK INSERT OPTIMIZATION
     await StudentAttendance.insertMany(attendanceRecords);
-
-    // 🎯 CACHE INVALIDATION
-    cache.del(CACHE_KEYS.STUDENTS_BY_CLASS(classId, schoolId));
 
     // 🎯 BACKGROUND PROCESSING - Non-blocking notification
     setImmediate(async () => {
