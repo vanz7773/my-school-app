@@ -16,11 +16,11 @@ async function isCurrentTerm(user, campaign, session) {
   today.setUTCHours(0, 0, 0, 0);
   return Boolean(await Term.exists({ ...c.scope(user), _id: campaign.term, academicYear: campaign.academicYear, startDate: { $lte: now }, endDate: { $gte: today } }).session(session || null));
 }
-exports.ensureCharges = async (user, campaign, session, selectedStudentIds) => {
-  const allowSavedYearOverride = Boolean(selectedStudentIds?.length) && await isCurrentTerm(user, campaign, session);
+exports.ensureCharges = async (user, campaign, session, selectedStudentIds, { syncEnrollment = false, classId } = {}) => {
+  const allowSavedYearOverride = (syncEnrollment || Boolean(selectedStudentIds?.length)) && await isCurrentTerm(user, campaign, session);
   let chargesGenerated = 0, eligibleStudents = 0;
   const byClass = [], now = new Date();
-  for (const fee of campaign.classFees) {
+  for (const fee of campaign.classFees.filter(fee => !classId || String(fee.class) === String(classId))) {
     const cursor = Student.find({ ...c.scope(user), class: fee.class, status: { $nin: ['graduated', 'withdrawn'] }, ...(allowSavedYearOverride ? {} : { academicYear: academicYearPattern(campaign.academicYear) }), ...(selectedStudentIds ? { _id: { $in: selectedStudentIds } } : {}) })
       .populate({ path: 'user', select: 'name', match: { school: user.school } }).session(session).cursor();
     let batch = [];
@@ -78,7 +78,7 @@ exports.review = async (user, campaign, query) => {
     if (charge) reason = String(charge.class) === String(student.class) ? 'Already on list' : `Fee recorded under ${charge.className}. Existing payment history is retained.`;
     else if (student.status === 'withdrawn') reason = 'Withdrawn student — not eligible';
     else if (!sameYear && !currentTerm) reason = 'Saved academic year does not match this examination. Historical examinations cannot override it.';
-    else if (!sameYear) reason = 'Saved year differs. Confirm addition to the current-term examination.';
+    else if (!sameYear) reason = 'Missing fee record — included in current-term enrolment sync.';
     else reason = 'Missing fee record — ready to add';
     return { _id: student._id, name: names.get(String(student.user)) || [student.surname, student.otherNames].filter(Boolean).join(' ') || 'Student',
       className: fee.className, academicYear: student.academicYear || 'Not set', status: student.status || 'active', reason,

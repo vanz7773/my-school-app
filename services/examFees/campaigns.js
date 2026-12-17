@@ -206,7 +206,8 @@ exports.updateFees = async (user, campaignId, body) => {
 };
 
 exports.syncStudents = async (user, campaignId, body) => {
-  c.admin(user); c.id(campaignId); c.only(body, ['studentIds']);
+  c.admin(user); c.id(campaignId); c.only(body, ['studentIds', 'classId']);
+  const classId = body.classId === undefined ? undefined : c.id(body.classId);
   let selected;
   if (body.studentIds !== undefined) {
     if (!Array.isArray(body.studentIds) || !body.studentIds.length || body.studentIds.length > 100) c.fail(400, 'Select 1–100 students.');
@@ -217,7 +218,8 @@ exports.syncStudents = async (user, campaignId, body) => {
     const campaign = await Campaign.findOne({ ...c.scope(user), _id: campaignId }).session(session);
     if (!campaign) c.fail(404, 'Examination not found.');
     if (campaign.status !== 'active') c.fail(409, 'Only active examinations can update their student list.');
-    const result = await require('./roster').ensureCharges(user, campaign, session, selected);
+    if (classId && !campaign.classFees.some(fee => String(fee.class) === String(classId))) c.fail(400, 'This class is not included in the examination.');
+    const result = await require('./roster').ensureCharges(user, campaign, session, selected, { syncEnrollment: true, classId });
     if (selected && result.eligibleStudents !== selected.length) c.fail(400, 'Some selected students are not active members of the examination classes or do not meet the academic-year rules. No students were added.');
     await c.audit(user, 'campaign.students_synced', campaign._id, campaign._id, { ...result, selectedStudentIds: selected || [] }, session);
     return { campaignId: String(campaign._id), ...result };

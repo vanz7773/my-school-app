@@ -411,7 +411,7 @@ test('exam fees integration on an isolated replica set', { skip: !uri, timeout: 
     await call(f.admin, 'POST', `/campaigns/${exam._id}/close`, {});
     await call(f.admin, 'POST', `/campaigns/${exam._id}/sync-students`, {}, 409);
   });
-  await t.test('current-term roster review reconciles 16 enrolled students with 13 fee records by explicit admin selection', async () => {
+  await t.test('current-term roster review reconciles 16 enrolled students with 13 fee records using class enrolment sync', async () => {
     const cls = await Class.create({ school: f.school._id, name: 'BASIC 4' });
     const now = Date.now();
     const current = await Term.create({ school: f.school._id, academicYear: '2026-2027', term: 'Term 2', startDate: new Date(now - 86400000 * 7), endDate: new Date(now + 86400000 * 7), weekStartDate: new Date(now - 86400000 * 7), weekNumber: 1, weeks: 2 });
@@ -427,7 +427,6 @@ test('exam fees integration on an isolated replica set', { skip: !uri, timeout: 
     await call(f.admin, 'POST', '/payments', pay(originalCharge, 1000, 'basic-four-preserved-payment-01'));
     const original = await Charge.findById(originalCharge._id).lean();
     const missing = await Promise.all(Array.from({ length: 3 }, () => add('2025-2026')));
-    assert.equal((await call(f.admin, 'POST', `/campaigns/${exam._id}/sync-students`, {})).chargesGenerated, 0);
     const path = `/campaigns/${exam._id}/student-roster?classId=${cls._id}&limit=100`;
     await call(f.teacherUser, 'GET', path, null, 403);
     await call(privateSchool.admin, 'GET', path, null, 404);
@@ -437,7 +436,7 @@ test('exam fees integration on an isolated replica set', { skip: !uri, timeout: 
     const ids = missing.map(student => String(student._id));
     await call(f.admin, 'POST', `/campaigns/${exam._id}/sync-students`, { studentIds: [ids[0], String(privateSchool.students[0]._id)] }, 400);
     assert.equal(await Charge.countDocuments({ campaign: exam._id }), 13);
-    assert.equal((await call(f.admin, 'POST', `/campaigns/${exam._id}/sync-students`, { studentIds: ids })).chargesGenerated, 3);
+    assert.equal((await call(f.admin, 'POST', `/campaigns/${exam._id}/sync-students`, { classId: String(cls._id) })).chargesGenerated, 3);
     assert.equal((await call(f.admin, 'GET', path)).feeRecordCount, 16);
     assert.deepEqual(await Charge.findById(originalCharge._id).lean(), original);
     assert.equal((await Student.findById(missing[0]._id)).academicYear, '2025-2026');
