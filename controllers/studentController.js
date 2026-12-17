@@ -211,7 +211,7 @@ exports.getAllStudents = async (req, res) => {
         Student.find(filter)
           .populate('user', 'name email')
           .populate('class', 'name displayName stream')
-          .sort({ 'user.name': 1 })
+          .sort({ createdAt: -1, _id: -1 })
           .skip(skip)
           .limit(limit),
         Student.countDocuments(filter),
