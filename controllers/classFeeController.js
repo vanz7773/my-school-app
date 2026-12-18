@@ -469,7 +469,7 @@ exports.getClassFeeAuditReport = async (req, res) => {
 
           classEntry.students.push({
             studentId,
-            studentName: entry.studentName || getStudentName(studentDoc),
+            studentName: studentDoc.user?.name || entry.studentName || getStudentName(studentDoc),
             status,
             amount: amountPaidToday,
             guardianName: getGuardianName(studentDoc),

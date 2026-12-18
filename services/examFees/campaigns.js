@@ -94,7 +94,7 @@ exports.list = async (user, query) => {
   let assignments;
   if (user.role === 'teacher') {
     const teacher = await c.teacherFor(user);
-    assignments = await Assignment.find({ ...c.scope(user), teacher: teacher._id, status: 'active' }).lean();
+    assignments = await c.collectorAssignments(user, teacher);
     filter._id = { $in: assignments.map(a => a.campaign) };
     if (!query.status) filter.status = { $ne: 'draft' };
   }
@@ -128,8 +128,13 @@ exports.revoke = async (user, assignmentId) => {
 };
 exports.assignments = async (user, query) => {
   const filter = c.scope(user);
-  if (user.role === 'teacher') { filter.teacher = (await c.teacherFor(user))._id; filter.status = 'active'; }
   if (query.campaignId) filter.campaign = c.id(query.campaignId);
+  if (user.role === 'teacher') {
+    const { page, limit, skip } = c.page(query);
+    const rows = await c.collectorAssignments(user, await c.teacherFor(user), filter.campaign);
+    rows.sort((a, b) => String(a.campaign).localeCompare(String(b.campaign)) || String(a.class).localeCompare(String(b.class)));
+    return { items: rows.slice(skip, skip + limit), total: rows.length, page, limit, totalPages: Math.ceil(rows.length / limit) };
+  }
   return c.paginated(Assignment, filter, query);
 };
 

@@ -21,8 +21,8 @@ router.patch('/bulk-subjects', protect, restrictTo('admin'), bulkAddSubjectsToCl
 router.put('/:id', protect, restrictTo('admin'), updateClass);
 router.delete('/:id', protect, restrictTo('admin'), deleteClass);
 
-// Assign/change class teacher (admin and teacher)
-router.post('/:classId/assign-class-teacher', protect, restrictTo('admin', 'teacher'), assignClassTeacher);
+// Assigning a class teacher also grants access to active exam collections.
+router.post('/:classId/assign-class-teacher', protect, restrictTo('admin'), assignClassTeacher);
 
 // ---------------- Teacher Routes ----------------
 // For assignments/homework: only return class _id and name

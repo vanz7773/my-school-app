@@ -5,7 +5,7 @@ const Student = require('../models/Student');
 const core = require('../services/examFees/core');
 const { charges } = require('../services/examFees/payments');
 
-test('charge photos are fetched only for authorized school/page and preserve historical records', async t => {
+test('charge photos are fetched only for authorized school/page and display the corrected roster name', async t => {
   const school = new mongoose.Types.ObjectId(), campaign = new mongoose.Types.ObjectId();
   const classId = new mongoose.Types.ObjectId(), student = new mongoose.Types.ObjectId();
   const user = { role: 'teacher', school };
@@ -16,14 +16,17 @@ test('charge photos are fetched only for authorized school/page and preserve his
     assert.equal(authorized, true);
     assert.deepEqual(filter, { school, _id: { $in: [student] } });
     return { select: fields => {
-      assert.equal(fields, '_id profilePicture profilePictureThumbnail');
-      return { lean: async () => [{ _id: student, profilePicture: '/photo.jpg', profilePictureThumbnail: '/thumb.jpg' }] };
+      assert.equal(fields, '_id user profilePicture profilePictureThumbnail');
+      return { populate: options => {
+        assert.deepEqual(options, { path: 'user', select: 'name', match: { school } });
+        return { session: () => ({ lean: async () => [{ _id: student, user: { name: 'Corrected name' }, profilePicture: '/photo.jpg', profilePictureThumbnail: '/thumb.jpg' }] }) };
+      } };
     } };
   });
   const result = await charges(user, { campaignId: String(campaign), classId: String(classId) });
   assert.equal(result.items[0].profilePictureThumbnail, '/thumb.jpg');
   assert.equal(result.items[0].profilePicture, '/photo.jpg');
-  assert.equal(result.items[0].studentName, 'Historical name');
+  assert.equal(result.items[0].studentName, 'Corrected name');
   assert.equal(result.items[0].balancePesewas, 3000);
 });
 

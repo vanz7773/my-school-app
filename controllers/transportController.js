@@ -248,6 +248,16 @@ exports.enrollStudent = async (req, res) => {
   }
 };
 
+// Legacy transport screens read student.name. Resolve that display field from
+// the same school directory used by the enrolment and attendance rosters.
+const transportStudent = (school, fields) => ({
+  path: 'student',
+  select: 'user ' + fields,
+  match: { school },
+  populate: { path: 'user', select: 'name', match: { school } },
+  transform: doc => doc && { ...(doc.toObject?.() || doc), name: doc.user?.name || doc.name || '' },
+});
+
 exports.getEnrollments = async (req, res) => {
   try {
     const { termId, routeId, busId, academicYear } = req.query;
@@ -258,7 +268,7 @@ exports.getEnrollments = async (req, res) => {
     if (academicYear) filter.academicYear = academicYear;
 
     const enrollments = await TransportEnrollment.find(filter)
-      .populate('student', 'name admissionNumber class')
+      .populate(transportStudent(req.user.school, 'name admissionNumber class'))
       .populate('route', 'name')
       .populate('bus', 'name')
       .populate('term', 'term academicYear');
@@ -614,7 +624,7 @@ exports.getMissingDropOffs = async (req, res) => {
     if (date) filter.date = date;
 
     const missing = await TransportAttendance.find(filter)
-      .populate('student', 'name')
+      .populate(transportStudent(req.user.school, 'name'))
       .populate('bus', 'name')
       .populate({
         path: 'assignment',
@@ -644,7 +654,7 @@ exports.getDailyAttendance = async (req, res) => {
     if (routeSnapshot) filter.routeSnapshot = routeSnapshot;
 
     const records = await TransportAttendance.find(filter)
-      .populate('student', 'name admissionNumber')
+      .populate(transportStudent(req.user.school, 'name admissionNumber'))
       .populate('markedBy', 'name')
       .sort({ date: -1 }); // Newest dates first for parent history
 
@@ -728,7 +738,7 @@ exports.getFees = async (req, res) => {
   try {
     const { termId } = req.query;
     const fees = await TransportFee.find({ term: termId, school: req.user.school })
-      .populate('student', 'name admissionNumber class')
+      .populate(transportStudent(req.user.school, 'name admissionNumber class'))
       .populate('term', 'term academicYear');
 
     res.status(200).json({ success: true, fees });
@@ -870,7 +880,7 @@ exports.recordWeeklyFeePayment = async (req, res) => {
       const existing = await TransportAttendance.findOne({
         student: req.body.studentId,
         date: req.body.date,
-      }).populate('student', 'name admissionNumber');
+      }).populate(transportStudent(req.user.school, 'name admissionNumber'));
       return res.status(200).json({
         success: true,
         payment: flattenWeeklyPaymentRecord(existing),
@@ -894,7 +904,7 @@ exports.getWeeklyFeePayments = async (req, res) => {
       ...filter,
       'payment.totalAmount': { $gt: 0 },
     })
-      .populate('student', 'name admissionNumber')
+      .populate(transportStudent(req.user.school, 'name admissionNumber'))
       .sort({ createdAt: -1 });
 
     res.status(200).json({
@@ -1169,7 +1179,7 @@ exports.getTransportDebtorsForWeek = async (req, res) => {
             termId,
             week: weekNumber
         })
-        .populate('breakdown.student', 'guardianName guardianPhone profilePicture')
+        .populate({ path: 'breakdown.student', select: 'user guardianName guardianPhone profilePicture', match: { school: schoolId }, populate: { path: 'user', select: 'name', match: { school: schoolId } } })
         .lean();
 
         const paymentMap = await getCoveredTransportPaymentMap({
@@ -1195,7 +1205,7 @@ exports.getTransportDebtorsForWeek = async (req, res) => {
                     if (studentIdId && !paidStudentIds.has(studentIdId)) {
                         debtors.push({
                             studentId: studentIdId,
-                            studentName: entry.studentName,
+                            studentName: studentObj.user?.name || entry.studentName,
                             profilePicture: studentObj.profilePicture || '',
                             className: entry.className,
                             week: record.week,
@@ -1242,7 +1252,7 @@ exports.getTransportAuditReport = async (req, res) => {
             termId,
             week: weekNumber
         })
-        .populate('breakdown.student', 'guardianName guardianPhone')
+        .populate({ path: 'breakdown.student', select: 'user guardianName guardianPhone', match: { school: schoolId }, populate: { path: 'user', select: 'name', match: { school: schoolId } } })
         .lean();
 
         const paymentMap = await getCoveredTransportPaymentMap({
@@ -1294,7 +1304,7 @@ exports.getTransportAuditReport = async (req, res) => {
                     const classGroup = classMap.get(className);
                     classGroup.students.push({
                         studentId: sid,
-                        studentName: entry.studentName,
+                        studentName: studentObj.user?.name || entry.studentName,
                         status: isPaid ? 'present' : 'absent',
                         isPaid,
                         amount,

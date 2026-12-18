@@ -189,6 +189,7 @@ exports.updateStudent = async (req, res) => {
       await user.save();
     }
 
+    clearEnrollmentCache(req.user.school);
     res.json({ message: 'Student updated successfully', student });
   } catch (err) {
     console.error('❌ Error updating student:', err);

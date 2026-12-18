@@ -22,15 +22,20 @@ exports.charges = async (user, query) => {
       { $and: [{ $gt: ['$netPaidPesewas', 0] }, { $lt: ['$netPaidPesewas', '$amountDuePesewas'] }] };
   }
   const result = await c.paginated(Charge, filter, query, { studentName: 1, _id: 1 });
-  // Fetch only photos for this authorized page; preserve historical names/classes.
-  const students = result.items.length ? await Student.find({ ...c.scope(user), _id: { $in: result.items.map(item => item.student) } })
-    .select('_id profilePicture profilePictureThumbnail').lean() : [];
-  const photos = new Map(students.map(student => [String(student._id), student]));
-  return { ...result, items: result.items.map(item => {
-    const photo = photos.get(String(item.student));
-    return { ...chargeStatus(item), profilePicture: photo?.profilePicture || '', profilePictureThumbnail: photo?.profilePictureThumbnail || '' };
-  }) };
+  return { ...result, items: await rosterCharges(user, result.items) };
 };
+async function rosterCharges(user, rows, session) {
+  if (!rows.length) return [];
+  const students = await Student.find({ ...c.scope(user), _id: { $in: rows.map(item => item.student) } })
+    .select('_id user profilePicture profilePictureThumbnail')
+    .populate({ path: 'user', select: 'name', match: c.scope(user) }).session(session || null).lean();
+  const directory = new Map(students.map(student => [String(student._id), student]));
+  return rows.map(item => {
+    const student = directory.get(String(item.student));
+    return { ...chargeStatus(item), studentName: student?.user?.name || item.studentName,
+      profilePicture: student?.profilePicture || '', profilePictureThumbnail: student?.profilePictureThumbnail || '' };
+  });
+}
 exports.record = async (user, body) => {
   c.only(body, ['chargeId', 'amountPesewas', 'method', 'clientRequestId']);
   c.id(body.chargeId); c.money(body.amountPesewas); c.method(body.method); c.requestId(body.clientRequestId);
@@ -41,7 +46,7 @@ exports.record = async (user, body) => {
     const previous = await Payment.findOne({ ...c.scope(user), clientRequestId: body.clientRequestId }).session(session);
     if (previous) {
       if (String(previous.charge) !== String(c.id(body.chargeId)) || String(previous.collectedBy) !== String(user._id) || previous.amountPesewas !== body.amountPesewas || previous.method !== body.method) c.fail(409, 'clientRequestId was already used for a different payment.');
-      return { payment: previous, charge: chargeStatus(charge.toObject()), duplicate: true };
+      return { payment: previous, charge: (await rosterCharges(user, [charge.toObject()], session))[0], duplicate: true };
     }
     if (!await Campaign.exists({ ...c.scope(user), _id: charge.campaign, status: 'active' }).session(session)) c.fail(409, 'Collection is not active.');
     const updated = await Charge.findOneAndUpdate({ ...c.scope(user), _id: charge._id,
@@ -54,7 +59,7 @@ exports.record = async (user, body) => {
       clientRequestId: body.clientRequestId, recordedAt: new Date(), totalPaidAfterPesewas: updated.netPaidPesewas,
       balanceAfterPesewas: updated.amountDuePesewas - updated.netPaidPesewas }], { session });
     await c.audit(user, 'payment.recorded', payment._id, charge.campaign, { charge: charge._id, amountPesewas: payment.amountPesewas, receiptNumber: payment.receiptNumber }, session);
-    return { payment, charge: chargeStatus(updated.toObject()), duplicate: false };
+    return { payment, charge: (await rosterCharges(user, [updated.toObject()], session))[0], duplicate: false };
   });
 };
 exports.reverse = async (user, paymentId, body) => {

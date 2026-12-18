@@ -1844,7 +1844,7 @@ const getDebtorsForWeek = async (req, res) => {
     // Fetch all FeedingFeeRecords AND all StudentAttendance records for the term in parallel
     const [records, attendanceRecords] = await Promise.all([
       FeedingFeeRecord.find({ school: schoolId, termId })
-        .populate('breakdown.student', 'guardianName guardianPhone isExemptFromFeedingFee profilePicture')
+        .populate({ path: 'breakdown.student', select: 'user guardianName guardianPhone isExemptFromFeedingFee profilePicture', match: { school: schoolId }, populate: { path: 'user', select: 'name', match: { school: schoolId } } })
         .lean(),
       StudentAttendance.find({ school: schoolId, termId }).lean()
     ]);
@@ -1886,7 +1886,7 @@ const getDebtorsForWeek = async (req, res) => {
         if (debtorDays.length > 0) {
           debtors.push({
             studentId,
-            studentName: entry.studentName,
+            studentName: studentObj.user?.name || entry.studentName,
             profilePicture: studentObj.profilePicture || '',
             classId: record.classId,
             className: entry.className,

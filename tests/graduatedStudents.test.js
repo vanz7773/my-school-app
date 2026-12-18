@@ -82,9 +82,10 @@ test('Manage Students excludes graduates from rows, pagination and gender counts
 
 test('other student-list callers retain existing all-status behaviour', async t => {
   t.mock.method(Student, 'find', filter => {
-    assert.equal(filter.status, undefined); return chain([{ status: 'graduated' }]);
+    assert.equal(filter.status, undefined); return chain([{ status: 'graduated', name: 'Old name', user: { name: 'Corrected name' } }]);
   });
   const res = response();
   await getAllStudents({ user: { school: 'school-a' }, query: {} }, res);
   assert.equal(res.body[0].status, 'graduated');
+  assert.equal(res.body[0].name, 'Corrected name');
 });

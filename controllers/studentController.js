@@ -173,6 +173,11 @@ exports.createStudent = async (req, res) => {
 };
 
 // ✅ View all students (optionally filtered by class, academicYear, search, and paginated)
+const rosterStudent = student => {
+  const row = student.toJSON?.() || student;
+  return { ...row, name: row.user?.name || row.name || '' };
+};
+
 exports.getAllStudents = async (req, res) => {
   try {
     const filter = { school: req.user.school };
@@ -229,7 +234,7 @@ exports.getAllStudents = async (req, res) => {
       });
 
       return res.json({
-        students,
+        students: students.map(rosterStudent),
         totalStudents,
         maleCount,
         femaleCount,
@@ -245,7 +250,7 @@ exports.getAllStudents = async (req, res) => {
       .populate('class', 'name displayName stream')
       .sort({ 'user.name': 1 }); // Sort by user.name in ascending order
 
-    res.json(students);
+    res.json(students.map(rosterStudent));
   } catch (err) {
     console.error('❌ Error fetching students:', err);
     res.status(500).json({ message: 'Error fetching students', error: err.message });
@@ -465,7 +470,7 @@ exports.getStudentsByClassId = async (req, res) => {
       .populate('class', 'name')
       .sort({ 'user.name': 1 }); // Sort by user.name in ascending order
 
-    res.status(200).json(students);
+    res.status(200).json(students.map(rosterStudent));
   } catch (err) {
     console.error('❌ Error fetching students by class:', err);
     res.status(500).json({ message: 'Failed to fetch students by class', error: err.message });

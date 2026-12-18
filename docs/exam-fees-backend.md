@@ -4,7 +4,7 @@ Implemented 3 November 2026. Backend only; no production deployment, production 
 
 ## Architecture and decisions
 
-Uses existing Express/JWT `protect`/`restrictTo`, CommonJS, Mongoose 7, School/Term/Class/Student/Teacher/User references, and PDFKit. Ordinary School Fees and Feeding Fees restrictions are unchanged. An admin role is required for configuration, authorization, adjustments, reversals, confirmation and reporting; collection uses either an admin or an explicitly authorized teacher. Student, parent and superadmin roles are not granted access to these school-scoped financial APIs.
+Uses existing Express/JWT `protect`/`restrictTo`, CommonJS, Mongoose 7, School/Term/Class/Student/Teacher/User references, and PDFKit. Ordinary School Fees and Feeding Fees restrictions are unchanged. An admin role is required for configuration, authorization, adjustments, reversals, confirmation and reporting; collection uses either an admin or a teacher with effective collection access. Student, parent and superadmin roles are not granted access to these school-scoped financial APIs.
 
 `School.features.examFeesEnabled` defaults to false for private and government schools. GET/PATCH settings are outside the feature guard; all other routes require it. Disabling retains every financial record but blocks history/receipts too until re-enabled. Existing school-wide restricted/disabled-user behavior is retained through the shared authentication middleware.
 
@@ -17,11 +17,15 @@ All amounts accepted/returned are **integer pesewas**: GHS 50.00 = `5000`. No en
 | ExamFeeCampaign | Draft/active/closed examination, type `end_of_term`, `mock` or `mid_term`, real term and academic year, class-specific amounts and names, activation/closure actor and date. |
 | ExamFeeCharge | One school/campaign/student obligation (unique index), original class and student-name snapshots, original/current amount due, net paid, reasoned adjustment history. |
 | ExamFeePayment | Immutable payment identity and receipt, collector User and optional Teacher reference, method, recorded/reversed status, time-of-payment balance, reversal metadata and handover allocation counters. Unique school/clientRequestId and global receiptNumber indexes. |
-| ExamFeeCollectorAssignment | Unique school/campaign/Teacher-profile/class assignment; grant/revoke actor, status and date. Class-teacher status is irrelevant. |
+| ExamFeeCollectorAssignment | Unique school/campaign/Teacher-profile/class assignment; grant/revoke actor, status and date. An explicit grant or revocation overrides the class teacher role for that examination and class. |
 | ExamFeeRemittance | Per-campaign teacher handover with amount/method, idempotency key, payment allocations, submitted/confirmed/rejected status and administrator confirmation/rejection details. |
 | ExamFeeAudit | Append-only application audit events for settings, campaign state, grants/revocations, payment/reversal, charge adjustment and handover actions. No update/delete routes. |
 
 Existing School gains only `features.examFeesEnabled` and internal `examFeesRevision` (write serialization). No new Student, Teacher, Class, Term, User or ordinary financial models.
+
+### Teacher class dropdown
+
+The teacher campaign and assignment lists include primary and co-class teachers from Manage Teachers for active examinations that charge their class. These derived assignments use the Teacher profile ID, have `source: "classTeacher"` and an opaque campaign/class key. Collection requests recheck the same rule. Removing the class role removes inherited access. A separate active exam assignment still grants access, and a revoked exam assignment blocks inherited access for that campaign/class pair. The administrator assignment endpoint lists persisted grants and revocations. Only administrators may change the school's primary or co-class teacher.
 
 ### Frozen obligations and year handling
 
@@ -187,7 +191,7 @@ Regression checks after the extension: 83 existing backend tests passed; the int
 The supported examination types are centralized in `models/examFeeFields.js` and reused by the campaign model and campaign/report validation. Accepted values, transaction processing, routes, indexes, tenant isolation and financial behavior are unchanged. The isolated local integration run passed all 24 tests with zero skips/failures; 83 existing backend tests also passed (the isolated integration suite is intentionally skipped in that separate broad run). No production database operation, migration or deployment was performed.
 
 
-Student photos: charge list responses additionally include `profilePicture` and `profilePictureThumbnail` (empty strings when unavailable). Photos are loaded only for the authorized, school-scoped page of student IDs. Historical student names, classes and financial values remain unchanged. No schema or migration is required.
+Student photos: charge list responses additionally include `profilePicture` and `profilePictureThumbnail` (empty strings when unavailable). Photos are loaded only for the authorized, school-scoped page of student IDs. The roster and confirmed payment response use the current linked student name, falling back to the charge snapshot. Receipts retain their original name and financial values. No schema or migration is required.
 
 
 ## Delete unused duplicate examinations

@@ -2,6 +2,8 @@ const mongoose = require('mongoose');
 const School = require('../../models/School');
 const Teacher = require('../../models/Teacher');
 const Assignment = require('../../models/ExamFeeCollectorAssignment');
+const Class = require('../../models/Class');
+const Campaign = require('../../models/ExamFeeCampaign');
 const Audit = require('../../models/ExamFeeAudit');
 const { methods } = require('../../models/examFeeFields');
 const fail = (status, message) => { throw Object.assign(new Error(message), { status }); };
@@ -37,10 +39,41 @@ async function teacherFor(user, session) {
   if (!teacher) fail(403, 'Teacher profile not found.');
   return teacher;
 }
+// Manage Teachers stores User references. Exam-specific grants and revocations
+// use Teacher references and take precedence for their campaign/class pair.
+async function collectorAssignments(user, teacher, campaignId, classId, session) {
+  const school = scope(user);
+  const explicit = await Assignment.find({
+    ...school, teacher: teacher._id, ...(campaignId && { campaign: campaignId }), ...(classId && { class: classId })
+  }).session(session || null).lean();
+  if (campaignId && classId && explicit.length) return explicit.filter(row => row.status === 'active');
+
+  const classIds = await Class.distinct('_id', {
+    ...school, ...(classId && { _id: classId }),
+    $or: [{ classTeacher: user._id }, { coClassTeacher: user._id }]
+  }).session(session || null);
+  const grants = explicit.filter(row => row.status === 'active');
+  if (!classIds.length) return grants;
+  const exams = await Campaign.find({
+    ...school, status: 'active', ...(campaignId && { _id: campaignId }), 'classFees.class': { $in: classIds }
+  }).select('classFees.class').session(session || null).lean();
+  const ownClasses = new Set(classIds.map(String));
+  const overrides = new Set(explicit.map(row => `${row.campaign}:${row.class}`));
+  for (const exam of exams) {
+    for (const fee of exam.classFees) {
+      const key = `${exam._id}:${fee.class}`;
+      if (ownClasses.has(String(fee.class)) && !overrides.has(key)) {
+        grants.push({ _id: key, ...school, teacher: teacher._id, campaign: exam._id, class: fee.class, status: 'active', source: 'classTeacher' });
+      }
+    }
+  }
+  return grants;
+}
 async function authorizeClass(user, campaign, classId, session) {
   if (user.role === 'admin') return null;
   const teacher = await teacherFor(user, session);
-  if (!await Assignment.exists({ ...scope(user), campaign, class: classId, teacher: teacher._id, status: 'active' }).session(session || null)) fail(403, 'Not authorized to collect for this campaign and class.');
+  const grants = await collectorAssignments(user, teacher, campaign, classId, session);
+  if (!grants.length) fail(403, 'Not authorized to collect for this campaign and class.');
   return teacher;
 }
 async function audit(user, action, entityId, campaign, details, session) {
@@ -68,4 +101,4 @@ async function paginated(Model, filter, query, sort = { _id: -1 }) {
   const [items, total] = await Promise.all([Model.find(filter).sort(sort).skip(paging.skip).limit(paging.limit).lean(), Model.countDocuments(filter)]);
   return { items, total, page: paging.page, limit: paging.limit, totalPages: Math.ceil(total / paging.limit) };
 }
-module.exports = { fail, id, money, text, requestId, method, only, page, scope, admin, teacherFor, authorizeClass, audit, transaction, paginated };
+module.exports = { fail, id, money, text, requestId, method, only, page, scope, admin, teacherFor, collectorAssignments, authorizeClass, audit, transaction, paginated };

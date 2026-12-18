@@ -107,6 +107,23 @@ test('exam fees integration on an isolated replica set', { skip: !uri, timeout: 
     }
     await Student.updateOne({ _id: charges[0].student }, { $set: { class: f.cls._id } });
   });
+  await t.test('Manage Teachers roles grant active exam access and corrected names appear in the roster', async () => {
+    await Class.updateOne({ _id: f.cls._id }, { classTeacher: f.otherTeacherUser._id });
+    await Class.updateOne({ _id: f.cls2._id }, { coClassTeacher: f.otherTeacherUser._id });
+    const filter = `campaignId=${campaign._id}`;
+    const grants = await call(f.otherTeacherUser, 'GET', `/assignments?${filter}`);
+    assert.equal(grants.total, 2);
+    assert.ok(grants.items.every(row => row.source === 'classTeacher'));
+    const exams = await call(f.otherTeacherUser, 'GET', '/campaigns');
+    assert.equal(exams.items.find(row => row._id === campaign._id).classFees.length, 2);
+    const student = await Student.findById(charges[0].student);
+    await User.updateOne({ _id: student.user }, { name: 'Corrected Student' });
+    const roster = await call(f.otherTeacherUser, 'GET', `/charges?${filter}&classId=${f.cls._id}`);
+    assert.equal(roster.items[0].studentName, 'Corrected Student');
+    await Class.updateOne({ _id: f.cls._id }, { classTeacher: null });
+    await Class.updateOne({ _id: f.cls2._id }, { coClassTeacher: null });
+    await call(f.otherTeacherUser, 'GET', `/charges?${filter}&classId=${f.cls._id}`, null, 403);
+  });
   await t.test('teacher needs explicit campaign/class authorization and can collect multiple non-teaching classes', async () => {
     await call(f.teacherUser, 'GET', `/charges?campaignId=${campaign._id}&classId=${f.cls._id}`, null, 403);
     await call(f.admin, 'POST', `/campaigns/${campaign._id}/assignments`, { teacherId: String(privateSchool.teacher._id), classId: String(f.cls._id) }, 404);
