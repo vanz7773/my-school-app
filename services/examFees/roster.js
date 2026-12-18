@@ -1,4 +1,5 @@
 const Student = require('../../models/Student');
+const Campaign = require('../../models/ExamFeeCampaign');
 const Charge = require('../../models/ExamFeeCharge');
 const c = require('./core');
 const Term = require('../../models/term');
@@ -49,6 +50,41 @@ exports.ensureCharges = async (user, campaign, session, selectedStudentIds, { sy
   return { chargesGenerated, eligibleStudents, byClass };
 };
 
+
+// Reconcile before returning a collection list or its totals. The indexed
+// existence check keeps ordinary reads outside a financial write transaction.
+exports.syncCurrentCollections = async (user, campaignFilter, classId) => {
+  if (user.role === 'teacher' && (!classId || !campaignFilter._id)) c.fail(403, 'Select an authorized examination and class.');
+  const scope = c.scope(user);
+  const now = new Date(), today = new Date(now);
+  today.setUTCHours(0, 0, 0, 0);
+  const terms = await Term.distinct('_id', { ...scope, ...(campaignFilter.term && { _id: campaignFilter.term }),
+    startDate: { $lte: now }, endDate: { $gte: today } });
+  if (!terms.length) return;
+  const filter = { ...campaignFilter, ...scope, status: 'active', term: { $in: terms },
+    ...(classId && { 'classFees.class': classId }) };
+  const campaigns = await Campaign.find(filter).select('school classFees.class').lean();
+  for (const candidate of campaigns) {
+    const classes = classId ? [classId] : candidate.classFees.map(fee => fee.class);
+    const [missing] = await Student.aggregate([
+      { $match: { school: candidate.school, class: { $in: classes }, status: { $nin: ['graduated', 'withdrawn'] } } },
+      { $lookup: { from: Charge.collection.name, let: { pupil: '$_id' }, pipeline: [
+        { $match: { school: candidate.school, campaign: candidate._id, $expr: { $eq: ['$student', '$$pupil'] } } },
+        { $project: { _id: 1 } }
+      ], as: 'obligation' } },
+      { $match: { 'obligation.0': { $exists: false } } }, { $limit: 1 }, { $project: { _id: 1 } }
+    ]);
+    if (!missing) continue;
+    await c.transaction(user, async session => {
+      const campaign = await Campaign.findOne({ ...filter, _id: candidate._id }).session(session);
+      if (!campaign || !await isCurrentTerm(user, campaign, session)) return;
+      if (user.role === 'teacher') await c.authorizeClass(user, campaign._id, classId, session);
+      const result = await exports.ensureCharges(user, campaign, session, undefined, { syncEnrollment: true, classId });
+      if (result.chargesGenerated) await c.audit(user, 'campaign.students_synced', campaign._id, campaign._id,
+        { ...result, source: 'current_enrolment' }, session);
+    });
+  }
+};
 
 exports.review = async (user, campaign, query) => {
   c.admin(user);

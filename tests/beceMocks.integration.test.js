@@ -94,6 +94,10 @@ test('teacher-led BECE score entry on an isolated replica set', { skip: !uri, ti
   await Student.updateOne({_id:pupils[0]._id},{$set:{class:lower._id}});
   const late=await pupil(cls._id,'late');
   const preview=await call(teacher,'GET',path());assert.equal(preview.records.length,3);assert.equal((await Mock.findById(mock._id)).roster.length,3);
+  const report=await call(teacher,'GET',`/${mock._id}/report?classId=${cls._id}`);
+  const newcomer=report.students.find(row=>row.studentId===String(late._id));
+  assert.ok(newcomer);assert.equal(newcomer.aggregate,null);
+  assert.equal(report.students.length,3);
   const old=preview.records.find(row=>row.studentId===String(pupils[0]._id));assert.equal(old.score,91);
   await call(teacher,'POST','/entry/marks',{...marks(0,90,preview.revision),records:preview.records.map(row=>({studentId:row.studentId,score:row.studentId===String(late._id)?90:row.score}))});
   const stored=await Mock.findById(mock._id);assert.equal(stored.roster.length,4);assert.equal(String(stored.roster.find(row=>String(row.student)===String(pupils[0]._id)).class),String(cls._id));

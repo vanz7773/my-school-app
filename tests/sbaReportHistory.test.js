@@ -98,6 +98,21 @@ test('V2 report controller generates old-term marks for a student now in a new c
   assert.equal(res.body.data[0].subjects[0].total, 90);
 });
 
+test('current report cards include an enrolment with no marks or linked login', async t => {
+  mocks(t);
+  const schoolId = id(), classId = id(), termId = id(), studentId = id();
+  Term.findOne = () => chain({ endDate: '2099-06-01' });
+  SbaRecord.find = () => chain([]);
+  Student.find = () => chain([{ _id: studentId, class: classId, user: null, surname: 'Asante', otherNames: 'Nathan' }]);
+  const res = { status(code) { this.statusCode = code; return this; }, json(body) { this.body = body; } };
+  // Use a non-preschool class to isolate the roster from preschool observation storage.
+  Class.findOne = () => chain({ name: 'Basic 4' });
+  await reports.getClassReportCards({ user: { role: 'admin', school: schoolId }, query: { schoolId, classId, termId } }, res);
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.body.data[0].studentInfo.name, 'Asante Nathan');
+  assert.deepEqual(res.body.data[0].subjects, []);
+});
+
 test('Student schema preserves per-term storage paths and original class metadata', () => {
   const termId = String(id()), student = new Student({ reportCardMetadata: { [termId]: { source: 'sba-v2', storagePath: 'reportcards/original/path.pdf', className: 'BS 3' } } });
   assert.equal(student.reportCardMetadata.get(termId).className, 'BS 3');

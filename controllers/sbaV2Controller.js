@@ -1,5 +1,5 @@
 const { isPreschool, isClassTeacher, readObservations } = require('../services/preschoolObservations');
-const { getTermStudents } = require('../services/sbaReportHistory');
+const { rosterName, getTermStudents } = require('../services/sbaReportHistory');
 const fs = require("fs");
 const multer = require("multer");
 const admin = require("firebase-admin");
@@ -99,9 +99,7 @@ const getParentIds = (student) => {
 const applyStudentOrder = (students, studentOrder) => {
   if (!Array.isArray(studentOrder) || studentOrder.length === 0) {
     students.sort((a, b) => {
-      const aName = a.user?.name || a.name || "";
-      const bName = b.user?.name || b.name || "";
-      return aName.localeCompare(bName);
+      return rosterName(a).localeCompare(rosterName(b));
     });
     return;
   }
@@ -491,9 +489,9 @@ exports.getSubjectMarks = async (req, res) => {
     }
 
     // 1. Find all students in the class using the Student collection
-    const studentDocs = await getTermStudents({ schoolId, classId, termId });
+    const students = await getTermStudents({ schoolId, classId, termId });
 
-    const students = studentDocs.filter(s => s.user); // Ensure user is not null
+
     const classObj = await Class.findOne({ _id: classId, school: schoolId }).select("name displayName stream classTeacher").lean();
     const className = classObj?.displayName || (classObj?.stream ? `${classObj.name}${classObj.stream}` : classObj?.name) || "";
     
@@ -546,7 +544,7 @@ exports.getSubjectMarks = async (req, res) => {
           studentDocId,
           studentUser: studentUserId || null,
           studentUserId,
-          studentName: student.user?.name || "Unknown",
+          studentName: rosterName(student),
           profilePicture: student.profilePicture || student.user?.profilePicture || "",
           conduct: existingComments.conduct || scoredRecord.conduct || "",
           interest: existingComments.interest || scoredRecord.interest || "",
@@ -562,7 +560,7 @@ exports.getSubjectMarks = async (req, res) => {
         studentDocId,
         studentUser: studentUserId || null,
         studentUserId,
-        studentName: student.user?.name || "Unknown",
+        studentName: rosterName(student),
         profilePicture: student.profilePicture || student.user?.profilePicture || "",
         classWork: "",
         classTest1: "",

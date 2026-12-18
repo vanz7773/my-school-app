@@ -21,6 +21,8 @@ exports.charges = async (user, query) => {
       { $and: [{ $eq: ['$netPaidPesewas', 0] }, { $gt: ['$amountDuePesewas', 0] }] } :
       { $and: [{ $gt: ['$netPaidPesewas', 0] }, { $lt: ['$netPaidPesewas', '$amountDuePesewas'] }] };
   }
+  c.page(query);
+  await require('./roster').syncCurrentCollections(user, { _id: campaign }, filter.class);
   const result = await c.paginated(Charge, filter, query, { studentName: 1, _id: 1 });
   return { ...result, items: await rosterCharges(user, result.items) };
 };

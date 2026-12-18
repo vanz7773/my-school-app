@@ -36,10 +36,12 @@ exports.adminReport = async (user, query) => {
   if (query.examinationType) { if (!examinationTypes.includes(query.examinationType)) c.fail(400, 'Invalid examination type.'); campaignFilter.examinationType = query.examinationType; }
   const groupBy = query.groupBy || 'class';
   if (!['class', 'teacher', 'campaign', 'examinationType', 'academicYear', 'term', 'method'].includes(groupBy)) c.fail(400, 'Invalid report grouping.');
+  const selectedClass = query.classId ? c.id(query.classId) : null;
+  await require('./roster').syncCurrentCollections(user, campaignFilter, selectedClass);
   return snapshot(async session => {
     const campaigns = await Campaign.find(campaignFilter).select('_id').session(session).lean();
     const match = { school: campaignFilter.school, campaign: { $in: campaigns.map(item => item._id) } };
-    if (query.classId) match.class = c.id(query.classId);
+    if (selectedClass) match.class = selectedClass;
     const chargeRows = await Charge.aggregate([{ $match: match }, { $group: { _id: null,
       expectedPesewas: { $sum: '$amountDuePesewas' }, outstandingPesewas: { $sum: { $subtract: ['$amountDuePesewas', '$netPaidPesewas'] } },
       chargedStudents: { $sum: 1 }, paidStudents: sumIf({ $eq: ['$netPaidPesewas', '$amountDuePesewas'] }, 1),

@@ -10,6 +10,7 @@ test('charge photos are fetched only for authorized school/page and display the 
   const classId = new mongoose.Types.ObjectId(), student = new mongoose.Types.ObjectId();
   const user = { role: 'teacher', school };
   let authorized = false;
+  t.mock.method(require('../services/examFees/roster'), 'syncCurrentCollections', async () => assert.ok(authorized));
   t.mock.method(core, 'authorizeClass', async () => { authorized = true; });
   t.mock.method(core, 'paginated', async () => ({ items: [{ student, studentName: 'Historical name', className: 'Basic 4', amountDuePesewas: 5000, netPaidPesewas: 2000 }], total: 1 }));
   t.mock.method(Student, 'find', filter => {

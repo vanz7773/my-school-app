@@ -395,6 +395,8 @@ test('exam fees integration on an isolated replica set', { skip: !uri, timeout: 
       await User.collection.insertOne(user);
       return Student.create({ school, user: user._id, class: f.cls._id, gender: 'Male', academicYear: '2026-2027', admissionNumber: String(id()), ...overrides });
     }
+    // Exercise the historical (saved-year) sync rule independently of the test date.
+    await Term.updateOne({ _id: f.term._id }, { $set: { startDate: new Date('2020-01-01'), endDate: new Date('2020-04-01') } });
     const legacy = await addStudent({ academicYear: '2026/2027' });
     const exam = (await call(f.admin, 'POST', '/campaigns', draft('Roster sync'))).campaign;
     await call(f.admin, 'POST', `/campaigns/${exam._id}/sync-students`, {}, 409);
@@ -453,7 +455,15 @@ test('exam fees integration on an isolated replica set', { skip: !uri, timeout: 
     const ids = missing.map(student => String(student._id));
     await call(f.admin, 'POST', `/campaigns/${exam._id}/sync-students`, { studentIds: [ids[0], String(privateSchool.students[0]._id)] }, 400);
     assert.equal(await Charge.countDocuments({ campaign: exam._id }), 13);
-    assert.equal((await call(f.admin, 'POST', `/campaigns/${exam._id}/sync-students`, { classId: String(cls._id) })).chargesGenerated, 3);
+    await Class.updateOne({ _id: cls._id }, { classTeacher: f.teacherUser._id });
+    const [teacherRoster, totals] = await Promise.all([
+      call(f.teacherUser, 'GET', `/charges?campaignId=${exam._id}&classId=${cls._id}&limit=2`),
+      call(f.admin, 'GET', `/reports?campaignId=${exam._id}&classId=${cls._id}`)
+    ]);
+    assert.equal(teacherRoster.total, 16);
+    assert.equal(teacherRoster.items.length, 2);
+    assert.equal(totals.summary.expectedPesewas, 40000);
+    assert.equal(await Audit.countDocuments({ campaign: exam._id, 'details.source': 'current_enrolment' }), 1);
     assert.equal((await call(f.admin, 'GET', path)).feeRecordCount, 16);
     assert.deepEqual(await Charge.findById(originalCharge._id).lean(), original);
     assert.equal((await Student.findById(missing[0]._id)).academicYear, '2025-2026');

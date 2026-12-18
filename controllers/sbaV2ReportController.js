@@ -2,7 +2,7 @@ const { isPreschool, isClassTeacher, readObservations } = require('../services/p
 const Teacher = require('../models/Teacher');
 const { attachFeeArrears } = require('../services/beceMocks/feeArrears');
 const { orderReportSubjects } = require('../services/reportSubjectOrder');
-const { getTermStudents, resolveReportClass } = require('../services/sbaReportHistory');
+const { rosterName, getTermStudents, resolveReportClass } = require('../services/sbaReportHistory');
 const Term = require('../models/term');
 const SbaRecord = require("../models/SbaRecord");
 const Student = require("../models/Student");
@@ -52,8 +52,8 @@ exports.getClassReportCards = async (req, res) => {
     const className = classDoc.displayName || (classDoc.stream ? `${classDoc.name}${classDoc.stream}` : classDoc.name) || "";
     const allSbaRecords = await SbaRecord.find({ school: schoolId, class: classId, term: termId })
       .populate("subject", "name subjectName code").sort({ updatedAt: -1 }).lean();
-    const studentDocs = await getTermStudents({ schoolId, classId, termId, records: allSbaRecords });
-    const students = studentDocs.filter(student => student.user);
+    const students = await getTermStudents({ schoolId, classId, termId, records: allSbaRecords });
+
     const seenSubjectIds = new Set();
     const sbaRecords = [];
 
@@ -76,7 +76,7 @@ exports.getClassReportCards = async (req, res) => {
           id: studentUserId || studentDocId,
           studentDocId,
           studentUserId,
-          name: student.user?.name || "Unknown",
+          name: rosterName(student),
           profilePicture: student.profilePicture || student.user?.profilePicture || "",
           studentId: student.studentId || "", // some models have an explicit string ID
           conduct: "",

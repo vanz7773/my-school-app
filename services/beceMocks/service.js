@@ -31,6 +31,32 @@ async function snapshot(user, classes, session) {
   if (students.length > 5000) a.fail(400, 'The mock cohort exceeds 5,000 students.');
   return students.map(student => ({ student: student._id, class: student.class, name: student.user?.name || [student.surname, student.otherNames].filter(Boolean).join(' ') || 'Student', admissionNumber: student.admissionNumber || '' }));
 }
+// Keep the original class for students with a saved mock cohort. Only append
+// newly enrolled students and refresh directory names for the selected classes.
+async function mergeEnrollment(user, exam, classes, session) {
+  const current = await snapshot(user, classes, session || null);
+  const known = new Map(exam.roster.map(row => [str(row.student), row]));
+  let added = 0;
+  for (const row of current) {
+    const stored = known.get(str(row.student));
+    if (stored) {
+      if (str(stored.class) === str(row.class)) stored.name = row.name;
+    } else {
+      exam.roster.push(row);
+      added++;
+    }
+  }
+  return added;
+}
+
+async function includeOpenEnrollment(user, exam, classIds, session) {
+  if (exam.status !== 'open') return;
+  const today = new Date();
+  today.setUTCHours(0, 0, 0, 0);
+  const current = await Term.exists({ ...a.scope(user), _id: exam.term, endDate: { $gte: today } }).session(session || null);
+  if (current) await mergeEnrollment(user, exam, classIds.map(_id => ({ _id })), session);
+}
+
 exports.syncRoster = async (user, examId) => {
   a.admin(user);
   return a.transaction(async session => {
@@ -42,11 +68,10 @@ exports.syncRoster = async (user, examId) => {
     await Mock.updateOne({ ...a.scope(user), _id: exam._id }, { $inc: { revision: 1 } }, { session });
     const access = await a.allowedClasses(user, session);
     const classes = access.classes.filter(cls => exam.classes.some(item => str(item.class) === str(cls)));
-    const current = await snapshot(user, classes, session), known = new Set(exam.roster.map(row => str(row.student)));
-    const additions = current.filter(row => !known.has(str(row.student)));
-    if (additions.length) { exam.roster.push(...additions); exam.revision += 1; await exam.save({ session }); }
-    await a.audit(user, exam, 'roster.updated', { added: additions.length }, session);
-    return { added: additions.length };
+    const added = await mergeEnrollment(user, exam, classes, session);
+    if (exam.isModified('roster')) { exam.revision += 1; await exam.save({ session }); }
+    await a.audit(user, exam, 'roster.updated', { added }, session);
+    return { added };
   });
 };
 function sheetRecords(exam, cls, sheet) {
@@ -60,6 +85,7 @@ exports.marks = async (user, examId, query) => {
   a.id(query.subjectId);
   const exam = await a.examFor(user, examId);
   const cls = await a.authorize(user, exam, query.classId, query.subjectId);
+  await includeOpenEnrollment(user, exam, [query.classId]);
   const sheet = await Sheet.findOne({ ...a.scope(user), exam: exam._id, class: query.classId, subject: query.subjectId }).lean();
   return { exam: summary(exam, [query.classId]), revision: sheet?.revision || 0, records: sheetRecords(exam, cls, sheet) };
 };
@@ -93,7 +119,13 @@ async function commitMarks(user, exam, body, incoming, session) {
 }
 exports.saveMarks = async (user, examId, body) => {
   const incoming = validatedMarks(body);
-  return a.transaction(async session => commitMarks(user, await a.examFor(user, examId, session), body, incoming, session));
+  return a.transaction(async session => {
+    const exam = await a.examFor(user, examId, session);
+    await a.authorize(user, exam, body.classId, body.subjectId, session);
+    await includeOpenEnrollment(user, exam, [body.classId], session);
+    if (exam.isModified('roster')) await exam.save({ session });
+    return commitMarks(user, exam, body, incoming, session);
+  });
 };
 
 function definitionFor(cls) {
@@ -122,10 +154,7 @@ async function prepareEntry(user, coordinates, session) {
     const definition = definitionFor(cls);
     if (!snapshotClass) { exam.classes.push(definition); snapshotClass = exam.classes[exam.classes.length - 1]; subjectsAdded = definition.subjects.length; }
     else for (const subject of definition.subjects) if (!snapshotClass.subjects.some(item => str(item.subject) === str(subject.subject))) { snapshotClass.subjects.push(subject); subjectsAdded++; }
-    const known = new Set(exam.roster.map(row => str(row.student)));
-    const roster = await snapshot(user, [cls], session || null);
-    const additions = roster.filter(row => !known.has(str(row.student)));
-    exam.roster.push(...additions); added = additions.length;
+    added = await mergeEnrollment(user, exam, [cls], session);
   }
   if (!snapshotClass.subjects.some(subject => str(subject.subject) === coordinates.subjectId)) a.fail(403, 'Subject is not in this mock class.');
   return { exam, term, cls: snapshotClass, canExtend, added, subjectsAdded };
@@ -187,6 +216,7 @@ exports.report = async (user, examId, query) => {
   let ids = exam.classes.map(cls => str(cls.class)).filter(id => user.role === 'admin' || access.classes.some(cls => str(cls) === id));
   if (query.classId) { await a.authorize(user, exam, query.classId); ids = ids.filter(id => id === query.classId); }
   if (!ids.length) a.fail(403, 'No authorized Basic 9 classes for this mock.');
+  await includeOpenEnrollment(user, exam, ids);
   const result = await calculate(user, exam, ids);
   const previous = await Mock.find({ ...a.scope(user), academicYear: exam.academicYear, mockNumber: { $lt: exam.mockNumber }, 'classes.class': { $in: ids.map(a.id) } }).sort({ mockNumber: 1 }).lean();
   const history = [];
@@ -218,6 +248,7 @@ exports.setStatus = async (user, examId, body) => {
     if (exam.status === body.status) return { exam: summary(exam) };
     await Mock.updateOne({ ...a.scope(user), _id: exam._id }, { $inc: { revision: 1 } }, { session });
     if (body.status === 'published') {
+      await includeOpenEnrollment(user, exam, exam.classes.map(cls => cls.class), session);
       const report = await calculate(user, exam, exam.classes.map(cls => str(cls.class)), session);
       if (!report.students.length || report.summary.pending) a.fail(409, 'Enter all offered subject marks for every student before publishing. Blank marks remain pending; zero is a real score.');
       exam.publishedAt = new Date(); exam.publishedBy = user._id;

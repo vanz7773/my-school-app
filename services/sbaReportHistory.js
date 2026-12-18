@@ -4,6 +4,10 @@ const SbaRecord = require('../models/SbaRecord');
 const Term = require('../models/term');
 const idString = value => String(value?._id || value || '');
 
+function rosterName(student) {
+  return student.user?.name || [student.surname, student.otherNames].filter(Boolean).join(' ') || student.admissionNumber || 'Unnamed student';
+}
+
 async function getTermStudents({ schoolId, classId, termId, records, includeParents = false }) {
   const term = await Term.findOne({ _id: termId, school: schoolId }).select('endDate').lean();
   if (!term) throw Object.assign(new Error('Term not found'), { statusCode: 404 });
@@ -15,8 +19,8 @@ async function getTermStudents({ schoolId, classId, termId, records, includePare
   // Historical rosters come from saved marks, not the pupils currently in that classroom.
   if (historical && !ids.length) return [];
   const roster = [{ _id: { $in: ids } }, { user: { $in: ids } }];
-  if (!historical) roster.push({ class: classId });
-  let query = Student.find({ school: schoolId, $or: roster }).populate('user', 'name profilePicture');
+  if (!historical) roster.push({ class: classId, status: { $nin: ['graduated', 'withdrawn'] } });
+  let query = Student.find({ school: schoolId, $or: roster }).populate({ path: 'user', select: 'name profilePicture', match: { school: schoolId } });
   if (includeParents) query = query.populate('parent parentIds');
   return query.lean();
 }
@@ -68,4 +72,4 @@ async function freshReportUrl(student, termId, bucketOverride) {
   const [url] = await bucket.file(storagePath).getSignedUrl({ action: 'read', expires: Date.now() + 60 * 60 * 1000 });
   return url;
 }
-module.exports = { getTermStudents, resolveReportClass, freshReportUrl };
+module.exports = { rosterName, getTermStudents, resolveReportClass, freshReportUrl };
