@@ -12,18 +12,22 @@ function activityOptions(school) {
   return [...new Set([...defaultActivities, ...(school.timetableActivities || [])])];
 }
 
-function lessonActivity(body, previous) {
-  // A time-only edit retains the activity. Explicit null switches back to a lesson.
-  const value = body.activity === undefined ? previous?.activity : body.activity;
-  if (value == null) return undefined;
+function activityName(value) {
   const name = typeof value === 'string' ? value.trim().replace(/\s+/g, ' ').toUpperCase() : '';
   if (!/[\p{L}\p{N}]/u.test(name) || name.length > 60 || /[<>\p{Cc}]/u.test(name)) {
     fail(400, 'Enter an activity name of up to 60 characters.');
   }
+  return name;
+}
+
+function lessonActivity(body, previous) {
+  // A time-only edit retains the activity. Explicit null switches back to a lesson.
+  const value = body.activity === undefined ? previous?.activity : body.activity;
+  if (value == null) return undefined;
   if (body.teacherId != null || body.subjectId != null || body.subject != null) {
     fail(400, 'Choose an activity or a lesson with a subject.');
   }
-  return name;
+  return activityName(value);
 }
 
 function className(cls) {
@@ -149,5 +153,5 @@ function sortLessons(entries) {
 
 module.exports = {
   sameId, isId, fail, className, teachingMode, teachesInClass, assignedSubjects, validSubjectSelections,
-  activityOptions, lessonActivity, lessonSubject, clock, period, checkClashes, sortLessons
+  activityOptions, activityName, lessonActivity, lessonSubject, clock, period, checkClashes, sortLessons
 };

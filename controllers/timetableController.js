@@ -8,7 +8,7 @@ const Term = require('../models/term');
 const School = require('../models/School');
 const {
   sameId, isId, fail, className, teachingMode, teachesInClass, assignedSubjects, lessonSubject,
-  activityOptions, lessonActivity, clock, period, checkClashes, sortLessons
+  activityOptions, activityName, lessonActivity, clock, period, checkClashes, sortLessons
 } = require('../services/timetable');
 
 const classFields = 'name stream displayName subjects classTeacher coClassTeacher teachers';
@@ -183,6 +183,38 @@ exports.getTimetableOptions = handler(async (req, res) => {
       return { ...user, assignments };
     })
   });
+});
+
+// The school list is independent of the timetable. Older clients can still
+// register a new name while saving a period in the schedule transaction.
+async function rememberActivity(settings, activity, session = null) {
+  const choices = activityOptions(settings);
+  if (choices.includes(activity)) return choices;
+  const updated = await School.findOneAndUpdate(
+    { _id: settings._id }, { $addToSet: { timetableActivities: activity } },
+    { new: true, session, runValidators: true }
+  ).select('timetableActivities').lean();
+  if (!updated) fail(404, 'School not found.');
+  return activityOptions(updated);
+}
+
+exports.addTimetableActivity = handler(async (req, res) => {
+  const { _id, role, school } = req.user;
+  const activity = activityName(req.body?.activity);
+  // The picker works before choosing a class. A teacher must currently be
+  // allowed to manage at least one timetable at this school.
+  if (role === 'teacher') {
+    const [profile, classes] = await Promise.all([
+      Teacher.findOne({ school, user: _id }).select('user assignedClasses').lean(),
+      Class.find({ school }).select('name displayName classTeacher coClassTeacher teachers').lean()
+    ]);
+    const editor = profile || { user: _id };
+    if (!classes.some(cls => classTimetableAccess(cls, req.school, editor).canManage)) {
+      fail(403, 'You do not have permission to add timetable activities.');
+    }
+  }
+  const activities = await rememberActivity(req.school, activity);
+  res.json({ success: true, activity, activities });
 });
 
 exports.setTeachingMode = handler(async (req, res) => {
@@ -390,9 +422,7 @@ async function saveLesson(req, res) {
       .populate({ path: 'class', match: { school }, select: 'name stream displayName' })
       .session(session).lean();
     checkClashes(lesson, candidates);
-    if (activity && !activityOptions(settings).includes(activity)) {
-      await School.updateOne({ _id: school }, { $addToSet: { timetableActivities: activity } }, { session });
-    }
+    if (activity) await rememberActivity(settings, activity, session);
     const record = entry || new Timetable();
     record.set(lesson);
     await record.save({ session });

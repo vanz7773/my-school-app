@@ -3,6 +3,7 @@ const router = express.Router();
 const { protect, restrictTo } = require('../middlewares/authMiddleware');
 const {
   getTimetableOptions,
+  addTimetableActivity,
   setTeachingMode,
   createTimetableEntry,
   getFilteredTimetable,
@@ -18,6 +19,7 @@ const {
 
 router.get('/options', protect, restrictTo('admin'), getTimetableOptions);
 router.patch('/settings', protect, restrictTo('admin'), setTeachingMode);
+router.post('/activities', protect, restrictTo('admin', 'teacher'), addTimetableActivity);
 
 // ✅ Admin: Create timetable entry
 router.post('/', protect, restrictTo('admin'), createTimetableEntry);

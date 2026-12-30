@@ -514,6 +514,36 @@ test('school timetables on a disposable local replica set', { skip: !uri, timeou
     });
   }
 
+  await t.test('adding an activity persists the school option before scheduling and survives duplicate saves', async () => {
+    const f = await fixture('activity-list');
+    const add = (user, activity, expected = 200) => call(user, 'POST', '/activities', { activity }, expected);
+    await add(null, 'CLUB', 401);
+    await add(f.parent, 'CLUB', 403);
+    await add(f.student, 'CLUB', 403);
+    for (const value of [null, undefined, '', '   ', '<tag>', {}, ['ART'], 'a'.repeat(61)]) {
+      await add(f.first, value, 400);
+    }
+    const added = await call(f.second, 'POST', '/activities', { activity: '  music    club ', school: b.school });
+    assert.equal(added.activity, 'MUSIC CLUB');
+    assert.ok(added.activities.includes('MUSIC CLUB'));
+    assert.ok((await options(f)).activities.includes('MUSIC CLUB'));
+    assert.ok((await own(f)).activities.includes('MUSIC CLUB'));
+    assert.ok(!(await options(b)).activities.includes('MUSIC CLUB'));
+    await Promise.all([add(f.first, 'morning assembly'), add(f.admin, 'MORNING  ASSEMBLY')]);
+    await add(f.first, 'Break');
+    const stored = await School.findById(f.school).lean();
+    assert.deepEqual(stored.timetableActivities, ['MUSIC CLUB', 'MORNING ASSEMBLY']);
+    assert.equal(await Timetable.countDocuments({ school: f.school }), 0);
+    await Teacher.updateOne({ school: f.school, user: f.second._id }, { $set: { assignedClasses: [] } });
+    await add(f.second, 'UNAUTHORIZED', 403);
+    assert.ok(!(await own(f)).activities.includes('UNAUTHORIZED'));
+    const slot = { classId: f.five._id, day: 'Friday', startTime: '09:00', endTime: '09:30' };
+    const saved = (await create(f, { ...slot, activity: 'MUSIC CLUB' })).timetable;
+    await create(f, { ...slot, activity: 'MORNING ASSEMBLY' }, 409);
+    await call(f.admin, 'DELETE', '/' + saved._id);
+    assert.deepEqual((await own(f)).activities.slice(-2), ['MUSIC CLUB', 'MORNING ASSEMBLY']);
+  });
+
   await t.test('activities reserve only their class and term with no staff or subject assignment', async () => {
     const f = await fixture('activities');
     await mode(f, 'class');
