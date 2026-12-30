@@ -267,7 +267,92 @@ test('school timetables on a disposable local replica set', { skip: !uri, timeou
   await t.test('KG and Basic 3 keep free subject entry', async () => {
     const period = { subject: 'Creative play', day: 'Tuesday', startTime: '14:00', endTime: '14:30' };
     const result = await call(a.first, 'POST', '/class-teacher', { ...period, classId: a.early._id }, 201);
+    await call(a.first, 'POST', '/class-teacher', { ...period, classId: a.early._id, teacherId: a.second._id }, 403);
     await create(a, { ...period, classId: a.kg._id, teacherId: a.second._id });
     await call(a.first, 'DELETE', '/' + result.timetable._id);
+  });
+
+  await t.test('class teachers manage their own class without per-subject assignments', async () => {
+    const form = lesson(a.five, maths, null, 'Tuesday', '13:00', '13:40');
+    const result = await call(a.first, 'POST', '/class-teacher', form, 201);
+    assert.equal(result.timetable.teacher._id, String(a.first._id));
+    assert.equal(result.timetable.term, String(a.active._id));
+    await call(a.first, 'POST', '/class-teacher', { ...form, teacherId: a.second._id }, 400);
+    await call(a.first, 'POST', '/class-teacher', { ...form, termId: a.other._id }, 403);
+    await call(a.first, 'PUT', '/' + result.timetable._id, { subjectId: english._id });
+    await call(a.first, 'DELETE', '/' + result.timetable._id);
+  });
+
+  await t.test('a class teacher without personal subjects can schedule assigned colleagues by stream', async () => {
+    const f = await fixture('C');
+    await mode(f, 'subject');
+    const planner = { ...f.first, _id: id(), name: 'Class teacher', email: 'planner@test.invalid' };
+    await User.collection.insertOne(planner);
+    await Teacher.create({ school: f.school, user: planner._id, assignedClasses: [], subjects: [] });
+    const assign = (cls, user) => call(f.admin, 'POST', '/classes/' + cls._id + '/assign-class-teacher',
+      { teacherId: user._id });
+    for (const cls of [f.sevenA, f.sevenB, f.five]) await assign(cls, planner);
+    await Class.updateOne({ _id: f.five._id, school: f.school }, { $addToSet: { teachers: f.first._id } });
+    await call(f.admin, 'PUT', '/teachers/' + f.profile._id, {
+      timetableSubjects: [{ class: f.sevenB._id, subjects: [english._id] }]
+    });
+
+    const overview = await call(planner, 'GET', '/teacher');
+    assert.equal(overview.term._id, String(f.active._id));
+    assert.deepEqual(overview.timetable, []);
+    const stream = cls => overview.classes.find(item => item._id === String(cls._id));
+    const choices = (cls, user) => stream(cls).subjectTeachers.find(item => item._id === String(user._id));
+    assert.equal(stream(f.sevenA).canManage, true);
+    assert.deepEqual(stream(f.sevenA).subjects, []);
+    assert.equal(stream(f.sevenA).subjectTeachers.length, 2);
+    assert.deepEqual(asIds(choices(f.sevenA, f.first).subjects), asIds([english, rme]));
+    assert.deepEqual(asIds(choices(f.sevenB, f.first).subjects), asIds([english]));
+    assert.deepEqual(asIds(choices(f.five, f.first).subjects), asIds([english, rme]));
+    assert.equal(choices(f.five, f.second), undefined);
+    assert.notEqual(choices(f.sevenA, f.first).displayName, choices(f.sevenA, f.second).displayName);
+    const personalClasses = (await own(f)).classes;
+    assert.deepEqual(asIds(personalClasses.filter(cls => cls.canManage)), asIds([f.early]));
+    assert.ok(personalClasses.every(cls => !cls.subjectTeachers));
+    await call(planner, 'GET', '/options', undefined, 403);
+
+    const add = (data, expected = 201) => call(planner, 'POST', '/class-teacher', data, expected);
+    const result = await add(lesson(f.sevenA, maths, f.second));
+    const path = '/' + result.timetable._id;
+    assert.equal(result.timetable.teacher._id, String(f.second._id));
+    assert.deepEqual(names((await call(f.second, 'GET', '/teacher')).timetable), ['MATHEMATICS']);
+    assert.deepEqual((await call(planner, 'GET', '/teacher')).timetable, []);
+    assert.deepEqual(names((await call(planner, 'GET', '/teacher/class?classId=' + f.sevenA._id)).timetable),
+      ['MATHEMATICS']);
+    await add(lesson(f.sevenB, rme, f.first), 403);
+    await add(lesson(f.five, maths, f.second), 403);
+    await add(lesson(f.sevenA, english, b.first), 400);
+    await add(lesson(b.sevenA, english, f.first), 403);
+    await add(lesson(f.sevenB, english, f.second, 'Monday', '07:20', '08:00'), 409);
+    await add(lesson(f.sevenB, english, f.first));
+    await add(lesson(f.five, english, f.first, 'Monday', '07:40', '08:20'));
+    await call(f.second, 'POST', '/class-teacher', lesson(f.sevenA, maths, f.second, 'Tuesday'), 403);
+    await call(f.second, 'DELETE', path, undefined, 403);
+    await call(planner, 'PUT', path, { classId: f.sevenB._id }, 403);
+    await call(planner, 'PUT', path, { teacherId: f.first._id }, 403);
+    await call(planner, 'PUT', path, { teacherId: f.first._id, subjectId: english._id }, 409);
+    const changed = await call(planner, 'PUT', path, { teacherId: f.first._id, subjectId: rme._id, day: 'Tuesday' });
+    assert.equal(changed.timetable.teacher._id, String(f.first._id));
+    assert.deepEqual((await call(f.second, 'GET', '/teacher')).timetable, []);
+    assert.ok((await own(f)).timetable.some(item => item._id === changed.timetable._id));
+
+    const race = await Promise.all([
+      add(lesson(f.sevenA, maths, f.second, 'Friday', '10:00', '10:40'), null),
+      create(f, lesson(f.sevenB, english, f.second, 'Friday', '10:20', '11:00'), null)
+    ]);
+    assert.deepEqual(race.map(row => row.status).sort(), [201, 409]);
+    await call(f.admin, 'PUT', '/teachers/' + f.profile._id, {
+      timetableSubjects: [{ class: f.sevenA._id, subjects: [] }, { class: f.sevenB._id, subjects: [english._id] }]
+    });
+    await call(planner, 'PUT', path, { day: 'Wednesday' }, 403);
+    await add(lesson(f.sevenA, rme, f.first, 'Thursday'), 403);
+    await assign(f.sevenA, f.first);
+    await add(lesson(f.sevenA, maths, f.second, 'Wednesday'), 403);
+    await call(planner, 'PUT', path, { teacherId: f.second._id, subjectId: maths._id }, 403);
+    await call(planner, 'DELETE', path, undefined, 403);
   });
 });

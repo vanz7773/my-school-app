@@ -49,15 +49,19 @@ function normalizeClass(cls) {
   return cls ? { ...(cls.toObject?.() ?? cls), classDisplayName: className(cls) } : null;
 }
 
-async function resolveTerm(school, termId, session = null) {
+async function timetableTerm(school, termId, session = null) {
   if (termId === 'weekly') return null;
   const now = new Date();
   const filter = termId === undefined
     ? { startDate: { $lte: now }, endDate: { $gte: now } }
     : { _id: recordId(termId) };
-  const term = await Term.findOne({ school, ...filter }).sort({ startDate: -1 }).select('_id').session(session);
+  const term = await Term.findOne({ school, ...filter }).sort({ startDate: -1 }).select('term academicYear').session(session).lean();
   if (termId !== undefined && !term) fail(404, 'Term not found for this school.');
-  return term?._id ?? null;
+  return term;
+}
+
+async function resolveTerm(school, termId, session) {
+  return (await timetableTerm(school, termId, session))?._id ?? null;
 }
 
 async function listLessons(school, term, filters) {
@@ -78,6 +82,52 @@ function timetableClasses(filter) {
     .sort({ name: 1, stream: 1 }).lean();
 }
 
+function teacherLabels(users) {
+  const names = new Map();
+  for (const { name } of users) {
+    const key = name.trim().toLowerCase();
+    names.set(key, (names.get(key) || 0) + 1);
+  }
+  return users.map(({ _id, name, email }) => ({
+    _id, name, displayName: names.get(name.trim().toLowerCase()) > 1 ? name + ' (' + email + ')' : name
+  }));
+}
+
+const subjectOption = ({ _id, name }) => ({ _id, name });
+
+// A class teacher plans the whole class, even if they have no subject assignment.
+// Only include colleagues and subjects that can actually be scheduled in that stream.
+async function subjectTeachersByClass(school, classes) {
+  const choices = new Map();
+  if (!classes.length) return choices;
+  const profiles = await Teacher.find({
+    school,
+    $or: [
+      { assignedClasses: { $in: classes.map(cls => cls._id) } },
+      { user: { $in: classes.flatMap(cls => cls.teachers || []) } }
+    ]
+  }).select(teacherFields).populate({
+    path: 'user', match: { school, role: 'teacher' }, select: 'name email'
+  }).lean();
+
+  for (const cls of classes) {
+    const users = [];
+    const byUser = new Map();
+    for (const profile of profiles) {
+      if (!profile.user) continue;
+      const subjects = assignedSubjects(profile, cls);
+      if (!subjects.length) continue;
+      users.push(profile.user);
+      byUser.set(String(profile.user._id), subjects.map(subjectOption));
+    }
+    const options = teacherLabels(users).map(user => ({
+      ...user, subjects: byUser.get(String(user._id))
+    }));
+    choices.set(String(cls._id), options.sort((a, b) => a.displayName.localeCompare(b.displayName)));
+  }
+  return choices;
+}
+
 exports.getTimetableOptions = handler(async (req, res) => {
   const { school } = req.user;
   const [classes, teachers, profiles, terms] = await Promise.all([
@@ -89,11 +139,6 @@ exports.getTimetableOptions = handler(async (req, res) => {
   const now = new Date();
   const current = terms.find(term => term.startDate <= now && term.endDate >= now);
   const byUser = new Map(profiles.map(profile => [String(profile.user), profile]));
-  const teacherNames = new Map();
-  for (const { name } of teachers) {
-    const key = name.trim().toLowerCase();
-    teacherNames.set(key, (teacherNames.get(key) || 0) + 1);
-  }
   const subjectClasses = classes.filter(cls => teachingMode(cls, req.school) === 'subject');
   res.json({
     success: true,
@@ -103,18 +148,16 @@ exports.getTimetableOptions = handler(async (req, res) => {
     classes: classes.map(cls => ({
       _id: cls._id, name: className(cls), mode: teachingMode(cls, req.school),
       classTeacher: cls.classTeacher || cls.coClassTeacher || null,
-      subjects: (cls.subjects || []).map(({ _id, name }) => ({ _id, name }))
+      subjects: (cls.subjects || []).map(subjectOption)
     })),
-    teachers: teachers.map(user => {
+    teachers: teacherLabels(teachers).map(user => {
       const teacher = byUser.get(String(user._id));
       const assignments = [];
       for (const cls of subjectClasses) {
         const subjects = assignedSubjects(teacher, cls);
         if (subjects.length) assignments.push({ classId: cls._id, subjectIds: subjects.map(s => s._id) });
       }
-      const duplicate = teacherNames.get(user.name.trim().toLowerCase()) > 1;
-      const displayName = duplicate ? user.name + ' (' + user.email + ')' : user.name;
-      return { _id: user._id, name: user.name, displayName, assignments };
+      return { ...user, assignments };
     })
   });
 });
@@ -146,23 +189,30 @@ exports.getFilteredTimetable = handler(async (req, res) => {
 exports.getTeacherTimetable = handler(async (req, res) => {
   const { _id, school } = req.user;
   const teacher = await Teacher.findOne({ user: _id, school }).select(teacherFields).lean();
-  const term = await resolveTerm(school, req.query.termId);
+  const term = await timetableTerm(school, req.query.termId);
   const [timetable, classes] = await Promise.all([
-    listLessons(school, term, { teacher: _id }),
+    listLessons(school, term?._id, { teacher: _id }),
     timetableClasses({ school, $or: [
       { classTeacher: _id }, { coClassTeacher: _id }, { teachers: _id },
       { _id: { $in: teacher?.assignedClasses || [] } }
     ] })
   ]);
+  const managed = classes.filter(cls =>
+    sameId(cls.classTeacher, _id) && teachingMode(cls, req.school) === 'subject'
+  );
+  const choices = await subjectTeachersByClass(school, managed);
   res.json({
-    success: true, timetable,
+    success: true, timetable, term,
     classes: classes.map(cls => {
       const mode = teachingMode(cls, req.school);
+      // Older teacher clients still use the signed-in teacher's personal subjects.
       const subjects = mode === 'subject' ? assignedSubjects(teacher, cls) : cls.subjects || [];
+      const subjectTeachers = choices.get(String(cls._id));
       return {
         _id: cls._id, name: cls.name, stream: cls.stream, classDisplayName: className(cls),
         canManage: sameId(cls.classTeacher, _id), mode,
-        subjects: subjects.map(({ _id, name }) => ({ _id, name }))
+        subjects: subjects.map(subjectOption),
+        ...(subjectTeachers && { subjectTeachers })
       };
     })
   });
@@ -241,7 +291,9 @@ async function resolveLessonTeacher(user, body, entry, cls, mode, session) {
     return assigned;
   }
   const existing = entry?.teacher || (user.role === 'teacher' ? user._id : null);
-  if (user.role === 'teacher' && requested && !sameId(requested, existing)) {
+  // checkClassTeacher has verified the editor. Subject teaching also verifies the
+  // chosen teacher against this exact class and subject inside the transaction.
+  if (mode !== 'subject' && user.role === 'teacher' && requested && !sameId(requested, existing)) {
     fail(403, 'Only an administrator can change the assigned teacher.');
   }
   if (requested) return requested;
