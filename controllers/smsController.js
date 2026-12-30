@@ -37,11 +37,11 @@ exports.getBalance = async (req, res) => {
       const balanceData = await smsService.checkBalance();
       res.json({ success: true, balance: balanceData });
     } else if (req.user.role === 'admin') {
-      // Regular school admin sees their school's allocated balance
+      // Show only the units this school can currently use.
       const settings = await SchoolSmsSettings.findOne({ school: req.user.school });
       res.json({ 
         success: true, 
-        balance: { balance: settings ? settings.smsBalance : 0 } 
+        balance: { balance: await smsService.getAvailableUnits(settings?.smsBalance) }
       });
     } else {
       return res.status(403).json({ message: 'Unauthorized' });

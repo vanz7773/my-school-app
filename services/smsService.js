@@ -29,11 +29,27 @@ class SmsService {
       const apiKey = process.env.ARKESEL_API_KEY;
       if (!apiKey) throw new Error('ARKESEL_API_KEY is not defined in .env');
       
-      const response = await axios.get(`${ARKESEL_API_URL}?action=check-balance&api_key=${apiKey}&response=json`);
+      const response = await axios.get(`${ARKESEL_API_URL}?action=check-balance&api_key=${apiKey}&response=json`, { timeout: 8000 });
       return response.data;
     } catch (error) {
       console.error('Arkesel Check Balance Error:', error.response?.data || error.message);
       throw error;
+    }
+  }
+
+  async getAvailableUnits(allocatedUnits) {
+    const allowance = Math.max(0, Math.floor(allocatedUnits || 0));
+    if (allowance === 0) return 0;
+
+    try {
+      const result = await this.checkBalance();
+      const raw = result?.balance ?? result?.data?.balance;
+      if (!['number', 'string'].includes(typeof raw) || !/^\d+(?:\.\d+)?$/.test(String(raw).trim())) {
+        throw new Error('Invalid provider balance');
+      }
+      return Math.min(allowance, Math.floor(Number(raw)));
+    } catch {
+      throw new Error('SMS balance is temporarily unavailable. Please try again.');
     }
   }
 
@@ -109,6 +125,11 @@ class SmsService {
       // SAAS BILLING: Check and deduct internal school balance
       if (settings.smsBalance < newRecipients.length) {
         throw new Error(`Insufficient SMS Balance. You need ${newRecipients.length} units but have ${settings.smsBalance}. Please contact the platform admin to top up.`);
+      }
+
+      const availableUnits = await this.getAvailableUnits(settings.smsBalance);
+      if (availableUnits < newRecipients.length) {
+        throw new Error(`Only ${availableUnits} SMS units are currently available. Please contact the platform administrator.`);
       }
 
       // For V1 API, recipients need to be a comma-separated string
