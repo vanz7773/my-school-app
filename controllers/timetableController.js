@@ -82,13 +82,18 @@ exports.getTimetableOptions = handler(async (req, res) => {
   const { school } = req.user;
   const [classes, teachers, profiles, terms] = await Promise.all([
     timetableClasses({ school }),
-    User.find({ school, role: 'teacher' }).select('name').sort({ name: 1 }).lean(),
+    User.find({ school, role: 'teacher' }).select('name email').sort({ name: 1, _id: 1 }).lean(),
     Teacher.find({ school }).select(teacherFields).lean(),
     Term.find({ school }).select('term academicYear startDate endDate').sort({ startDate: -1 }).lean()
   ]);
   const now = new Date();
   const current = terms.find(term => term.startDate <= now && term.endDate >= now);
   const byUser = new Map(profiles.map(profile => [String(profile.user), profile]));
+  const teacherNames = new Map();
+  for (const { name } of teachers) {
+    const key = name.trim().toLowerCase();
+    teacherNames.set(key, (teacherNames.get(key) || 0) + 1);
+  }
   const subjectClasses = classes.filter(cls => teachingMode(cls, req.school) === 'subject');
   res.json({
     success: true,
@@ -107,7 +112,9 @@ exports.getTimetableOptions = handler(async (req, res) => {
         const subjects = assignedSubjects(teacher, cls);
         if (subjects.length) assignments.push({ classId: cls._id, subjectIds: subjects.map(s => s._id) });
       }
-      return { ...user, assignments };
+      const duplicate = teacherNames.get(user.name.trim().toLowerCase()) > 1;
+      const displayName = duplicate ? user.name + ' (' + user.email + ')' : user.name;
+      return { _id: user._id, name: user.name, displayName, assignments };
     })
   });
 });
@@ -139,13 +146,12 @@ exports.getFilteredTimetable = handler(async (req, res) => {
 exports.getTeacherTimetable = handler(async (req, res) => {
   const { _id, school } = req.user;
   const teacher = await Teacher.findOne({ user: _id, school }).select(teacherFields).lean();
-  if (!teacher) fail(404, 'Teacher profile not found.');
   const term = await resolveTerm(school, req.query.termId);
   const [timetable, classes] = await Promise.all([
     listLessons(school, term, { teacher: _id }),
     timetableClasses({ school, $or: [
       { classTeacher: _id }, { coClassTeacher: _id }, { teachers: _id },
-      { _id: { $in: teacher.assignedClasses || [] } }
+      { _id: { $in: teacher?.assignedClasses || [] } }
     ] })
   ]);
   res.json({
@@ -246,7 +252,7 @@ async function resolveLessonTeacher(user, body, entry, cls, mode, session) {
 }
 
 async function saveLesson(req, res) {
-  const { user, body } = req;
+  const { user, body = {} } = req;
   const { school } = user;
   const id = req.params.id;
   const saved = await writeSchedule(school, async (session, settings) => {
@@ -269,10 +275,11 @@ async function saveLesson(req, res) {
     const term = entry && body.termId === undefined
       ? entry.term : await resolveTerm(school, body.termId, session);
     if (user.role === 'teacher' && body.termId !== undefined) fail(403, 'Only an administrator can select a term.');
+    const { day = entry?.day, startTime = entry?.startTime, endTime = entry?.endTime } = body;
     const lesson = {
       school, class: cls._id, teacher, term,
       ...lessonSubject(body, entry, offered, mode),
-      ...period(body.day ?? entry?.day, body.startTime ?? entry?.startTime, body.endTime ?? entry?.endTime)
+      ...period(day, startTime, endTime)
     };
 
     // Recurring entries apply in every term. A recurring write must therefore
@@ -393,6 +400,3 @@ exports.getTeacherAssignedClasses = async (req, res) => {
     res.status(500).json({ success: false, message: 'Error fetching classes', error: err.message });
   }
 };
-
-// ----------------------
-// Teacher: View timetable for a specific class

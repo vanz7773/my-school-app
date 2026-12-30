@@ -13,6 +13,7 @@ const Subject = require('../models/Subject');
 const Timetable = require('../models/Timetable');
 const timetableRoutes = require('../routes/timetableRoutes');
 const teacherRoutes = require('../routes/teacherRoutes');
+const classRoutes = require('../routes/classRoutes');
 
 const uri = process.env.TIMETABLE_TEST_URI;
 const id = () => new mongoose.Types.ObjectId();
@@ -38,6 +39,7 @@ test('school timetables on a disposable local replica set', { skip: !uri, timeou
   app.use(express.json());
   app.use('/api/timetable', timetableRoutes);
   app.use('/api/teachers', teacherRoutes);
+  app.use('/api/classes', classRoutes);
   server = await new Promise(resolve => {
     const listener = app.listen(0, '127.0.0.1', () => resolve(listener));
   });
@@ -45,7 +47,7 @@ test('school timetables on a disposable local replica set', { skip: !uri, timeou
   async function call(user, method, path, body, expected = 200) {
     const headers = { 'Content-Type': 'application/json' };
     if (user) headers.Authorization = 'Bearer ' + jwt.sign({ id: String(user._id) }, process.env.JWT_SECRET);
-    const url = base + (path.startsWith('/teachers/') ? path : '/timetable' + path);
+    const url = base + (path.startsWith('/teachers') || path.startsWith('/classes') ? path : '/timetable' + path);
     const response = await fetch(url, { method, headers, body: JSON.stringify(body) });
     const data = await response.json();
     if (expected !== null) assert.equal(response.status, expected, method + ' ' + path + ' ' + JSON.stringify(data));
@@ -56,7 +58,7 @@ test('school timetables on a disposable local replica set', { skip: !uri, timeou
     { name: 'English' }, { name: 'Mathematics' }, { name: 'Religious and Moral Education', shortName: 'RME' }
   ]);
   async function fixture(name) {
-    const school = (await School.create({ name }))._id;
+    const school = (await School.create({ name, schoolType: name === 'A' ? 'Government' : 'Private' }))._id;
     const account = role => ({ _id: id(), school, name: role + ' ' + name, role,
       email: String(id()) + '@test.invalid', password: 'unused', isActive: true });
     const admin = account('admin'), first = account('teacher'), second = account('teacher');
@@ -76,7 +78,7 @@ test('school timetables on a disposable local replica set', { skip: !uri, timeou
       cls('Basic 8'), cls('Basic 9'), cls('Basic 4A'), cls('BASIC 6', 'B'), cls('Basic 3', null, first._id), cls('KG 1')
     ]);
     const profile = await Teacher.create({ school, user: first._id, subjects: [english._id, rme._id],
-      assignedClasses: [four, five, six, sevenA, sevenB, eight, nine].map(c => c._id) });
+      assignedClasses: [four, six, sevenA, sevenB, eight, nine, ...(name === 'B' ? [five] : [])].map(c => c._id) });
     await Teacher.create({ school, user: second._id, subjects: [english._id, maths._id], assignedClasses: [sevenA._id, sevenB._id] });
     await Student.collection.insertOne({ school, user: student._id, parent: parent._id, class: five._id });
     return { school, admin, first, second, parent, student, profile, active, other, five, sevenA, sevenB, eight, nine, four, six, early, kg };
@@ -142,7 +144,9 @@ test('school timetables on a disposable local replica set', { skip: !uri, timeou
       await call(f.admin, 'PUT', path, { timetableSubjects: [{ class: f.sevenB._id, subjects: [maths._id] }] }, 400);
       await call(f.admin, 'PUT', path, { timetableSubjects: [{ class: id(), subjects: [english._id] }] }, 400);
       const data = await options(f);
-      const rows = data.teachers.find(row => row._id === String(f.first._id)).assignments;
+      const selected = data.teachers.find(row => row._id === String(f.first._id));
+      assert.equal(selected.displayName, f.first.name + ' (' + f.first.email + ')');
+      const rows = selected.assignments;
       const ids = cls => rows.find(row => row.classId === String(cls._id))?.subjectIds;
       assert.deepEqual(ids(f.sevenA), asIds([english, rme]));
       assert.deepEqual(ids(f.sevenB), asIds([english]));
@@ -156,13 +160,47 @@ test('school timetables on a disposable local replica set', { skip: !uri, timeou
     await create(b, lesson(b.five, english, b.first));
     await create(b, lesson(b.four, rme, b.first, 'Tuesday'));
     await create(b, lesson(b.six, rme, b.first, 'Wednesday'));
+    await create(b, lesson(b.eight, english, b.first, 'Thursday', '07:40', '08:20'));
     await call(b.first, 'POST', '/class-teacher', { ...lesson(b.five, maths), day: 'Friday' }, 403);
+  });
+
+  await t.test('class and teacher setup routes feed the timetable without additional subject assignments', async () => {
+    for (const school of [a, b]) {
+      const { classes } = await call(school.admin, 'GET', '/classes');
+      const byId = cls => classes.find(item => item._id === String(cls._id));
+      assert.equal(byId(school.five).timetableMode, school === a ? 'class' : 'subject');
+      assert.equal(byId(school.sevenA).timetableMode, 'subject');
+      assert.deepEqual(asIds(byId(school.sevenB).subjects), asIds([english, maths, rme]));
+    }
+    const { teacher } = await call(a.admin, 'POST', '/teachers', {
+      name: 'Additional teacher', email: 'new-teacher@test.invalid', password: 'local-fixture-only',
+      assignedClasses: [a.sevenB._id], subjects: [english._id, maths._id],
+      timetableSubjects: [{ class: a.sevenB._id, subjects: [english._id] }]
+    }, 201);
+    const request = '/classes/' + a.six._id + '/assign-class-teacher';
+    await call(a.admin, 'POST', request, { teacherId: teacher.user._id });
+    const saved = (await create(a, lesson(a.six, rme, null, 'Thursday', '09:00', '09:40'))).timetable;
+    assert.equal(saved.teacher._id, teacher.user._id);
+    await create(a, lesson(a.sevenB, maths, teacher.user, 'Friday'), 403);
+    await create(a, lesson(a.sevenB, english, teacher.user, 'Thursday', '09:10', '09:50'), 409);
+    await create(a, lesson(a.sevenB, english, teacher.user, 'Thursday', '09:40', '10:20'));
+    const ownLessons = await call(teacher.user, 'GET', '/teacher');
+    assert.deepEqual(names(ownLessons.timetable), ['RELIGIOUS AND MORAL EDUCATION', 'ENGLISH']);
+    assert.equal(ownLessons.classes.find(c => c._id === String(a.six._id)).canManage, true);
+    const profiles = (await call(a.admin, 'GET', '/teachers')).teachers;
+    const savedProfile = profiles.find(profile => profile._id === teacher._id);
+    assert.deepEqual(savedProfile.timetableSubjects, [{ class: String(a.sevenB._id), subjects: asIds([english]) }]);
+    await call(a.admin, 'PUT', '/teachers/' + teacher._id, { assignedClasses: [], subjects: [] });
+    await create(a, lesson(a.sevenB, english, teacher.user, 'Friday'), 403);
+    await call(teacher.user, 'POST', '/class-teacher', lesson(a.six, english, null, 'Friday'), 201);
   });
 
   await t.test('teacher conflicts cross workflows and classroom collisions cross teachers', async () => {
     const conflict = await create(a, lesson(a.eight, rme, a.profile, 'Monday', '07:20', '08:00'), 409);
     assert.match(conflict.message, /teacher.*MATHEMATICS.*Basic 5.*Monday.*7:00.*7:40/i);
     await create(a, lesson(a.eight, rme, a.profile, 'Monday', '08:20', '09:00'));
+    const reverse = await create(a, lesson(a.five, maths, null, 'Monday', '08:45', '09:30'), 409);
+    assert.match(reverse.message, /teacher.*RELIGIOUS AND MORAL EDUCATION.*Basic 8/i);
     for (const f of [a, b]) {
       await create(f, lesson(f.sevenA, rme, f.first, 'Wednesday', '10:00', '10:40'));
       await create(f, lesson(f.sevenB, english, f.second, 'Wednesday', '10:00', '10:40'));
@@ -176,6 +214,9 @@ test('school timetables on a disposable local replica set', { skip: !uri, timeou
     await create(a, { ...lesson(a.five, english), termId: a.other._id });
     const nextTerm = await call(a.admin, 'GET', '/admin?classId=' + a.five._id + '&termId=' + a.other._id);
     assert.deepEqual(names(nextTerm.results), ['ENGLISH', 'Old subject']);
+    await create(a, { ...lesson(a.five, english, null, 'Wednesday', '16:00', '16:30'), termId: a.other._id });
+    await create(a, { ...lesson(a.five, maths, null, 'Wednesday', '16:00', '17:00'), termId: 'weekly' }, 409);
+    await create(a, { ...lesson(a.eight, rme, a.first, 'Friday', '07:20', '07:40'), termId: a.other._id }, 409);
     const current = ['MATHEMATICS', 'ENGLISH', 'Reading', 'Old subject'];
     assert.deepEqual(names((await classView(a, a.five)).results), current);
     assert.deepEqual(names((await call(a.student, 'GET', '/my-class')).timetable), current);
@@ -197,6 +238,8 @@ test('school timetables on a disposable local replica set', { skip: !uri, timeou
     await edit(a, mathsLesson, { endTime: '07:41' }, 409);
     await edit(a, englishLesson, { endTime: '08:35' }, 409);
     await edit(a, mathsLesson, { endTime: '07:00' }, 400);
+    await edit(a, mathsLesson, { startTime: null }, 400);
+    await call(a.first, 'PUT', '/' + englishLesson._id, { startTime: '07:25' }, 409);
     const original = (await classView(a, a.sevenA)).results[0];
     await edit(a, original, { classId: a.sevenB._id }, 403);
     await edit(a, original, { subject: 'Mathematics' }, 403);

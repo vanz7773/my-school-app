@@ -157,7 +157,7 @@ exports.createTeacher = async (req, res) => {
     // Sync teacher to class teachers list
     if (classIds.length > 0) {
       await Class.updateMany(
-        { _id: { $in: classIds } },
+        { _id: { $in: classIds }, school: currentSchool },
         { $addToSet: { teachers: user._id } }
       );
     }
