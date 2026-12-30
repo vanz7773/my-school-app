@@ -36,7 +36,7 @@ router.get("/teacher/class", protect, restrictTo('teacher'), getTeacherClassTime
 // ✅ Parent: View all children’s timetables
 router.get('/parent', protect, restrictTo('parent'), getParentTimetables);
 
-// ✅ Class Teacher: Create timetable for their own class
+// Teachers: check the class assignment or shared timetable role on every write.
 router.post('/class-teacher', protect, restrictTo('teacher'), createClassTeacherTimetable);
 
 // ✅ Update timetable entry (Admin or Teacher with rights + clash prevention)

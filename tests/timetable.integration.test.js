@@ -311,8 +311,12 @@ test('school timetables on a disposable local replica set', { skip: !uri, timeou
     assert.equal(choices(f.five, f.second), undefined);
     assert.notEqual(choices(f.sevenA, f.first).displayName, choices(f.sevenA, f.second).displayName);
     const personalClasses = (await own(f)).classes;
-    assert.deepEqual(asIds(personalClasses.filter(cls => cls.canManage)), asIds([f.early]));
-    assert.ok(personalClasses.every(cls => !cls.subjectTeachers));
+    assert.deepEqual(asIds(personalClasses.filter(cls => cls.canManage)).sort(),
+      asIds([f.early, f.four, f.five, f.six, f.sevenA, f.sevenB, f.eight, f.nine]).sort());
+    assert.ok(personalClasses.filter(cls => cls.mode === 'subject').every(cls => cls.canAdd && cls.subjectTeachers.length));
+    const subjectOnly = (await call(f.second, 'GET', '/teacher')).classes;
+    assert.deepEqual(asIds(subjectOnly).sort(), asIds([f.sevenA, f.sevenB]).sort());
+    assert.ok(subjectOnly.every(cls => cls.canAdd && cls.canManage && !cls.isClassTeacher && cls.subjectTeachers.length));
     await call(planner, 'GET', '/options', undefined, 403);
 
     const add = (data, expected = 201) => call(planner, 'POST', '/class-teacher', data, expected);
@@ -329,9 +333,9 @@ test('school timetables on a disposable local replica set', { skip: !uri, timeou
     await add(lesson(b.sevenA, english, f.first), 403);
     await add(lesson(f.sevenB, english, f.second, 'Monday', '07:20', '08:00'), 409);
     await add(lesson(f.sevenB, english, f.first));
-    await add(lesson(f.five, english, f.first, 'Monday', '07:40', '08:20'));
-    await call(f.second, 'POST', '/class-teacher', lesson(f.sevenA, maths, f.second, 'Tuesday'), 403);
-    await call(f.second, 'DELETE', path, undefined, 403);
+    const other = await add(lesson(f.five, english, f.first, 'Monday', '07:40', '08:20'));
+    await call(f.second, 'POST', '/class-teacher', lesson(f.five, english, f.first, 'Tuesday'), 403);
+    await call(f.second, 'DELETE', '/' + other.timetable._id, undefined, 403);
     await call(planner, 'PUT', path, { classId: f.sevenB._id }, 403);
     await call(planner, 'PUT', path, { teacherId: f.first._id }, 403);
     await call(planner, 'PUT', path, { teacherId: f.first._id, subjectId: english._id }, 409);
@@ -351,8 +355,216 @@ test('school timetables on a disposable local replica set', { skip: !uri, timeou
     await call(planner, 'PUT', path, { day: 'Wednesday' }, 403);
     await add(lesson(f.sevenA, rme, f.first, 'Thursday'), 403);
     await assign(f.sevenA, f.first);
-    await add(lesson(f.sevenA, maths, f.second, 'Wednesday'), 403);
+    // A second qualifying appointment still grants management after one is reassigned.
+    await add(lesson(f.sevenA, maths, f.second, 'Wednesday'));
+    await assign(f.sevenB, f.first);
+    await assign(f.five, f.first);
+    await add(lesson(f.sevenA, maths, f.second, 'Thursday'), 403);
     await call(planner, 'PUT', path, { teacherId: f.second._id, subjectId: maths._id }, 403);
     await call(planner, 'DELETE', path, undefined, 403);
+  });
+
+  await t.test('subject teachers manage all their assigned streams and lose access when an assignment is removed', async () => {
+    const f = await fixture('assigned');
+    await mode(f, 'subject');
+    const assigned = [f.four, f.sevenA, f.sevenB, f.nine];
+    const { teacher } = await call(f.admin, 'POST', '/teachers', {
+      name: 'Subject teacher', email: 'assigned@test.invalid', password: 'local-fixture-only',
+      assignedClasses: asIds(assigned), subjects: asIds([english, maths]),
+      timetableSubjects: [{ class: f.sevenB._id, subjects: asIds([english]) }]
+    }, 201);
+    const editor = teacher.user;
+    const list = async () => (await call(editor, 'GET', '/teacher')).classes;
+    const add = (body, expected = 201) => call(editor, 'POST', '/class-teacher', body, expected);
+    const available = await list();
+    assert.deepEqual(asIds(available).sort(), asIds(assigned).sort());
+    assert.ok(available.every(c => c.canAdd && c.canManage && !c.isClassTeacher));
+    for (const cls of assigned) {
+      const options = available.find(c => c._id === String(cls._id)).subjectTeachers;
+      const selected = options.find(t => t._id === String(editor._id));
+      assert.deepEqual(asIds(selected.subjects), asIds(cls === f.sevenB ? [english] : [english, maths]));
+      const saved = await add(lesson(cls, english, editor));
+      const path = '/' + saved.timetable._id;
+      const changed = await call(editor, 'PUT', path, { teacherId: f.first._id, subjectId: rme._id });
+      assert.equal(changed.timetable.teacher._id, String(f.first._id));
+      await call(editor, 'DELETE', path);
+    }
+    await add(lesson(f.sevenB, maths, editor), 403);
+    await add(lesson(f.eight, english, f.first), 403);
+    await add(lesson(a.sevenA, english, a.first), 403);
+    await add(lesson(f.sevenA, english, a.first), 400);
+    const other = (await create(f, lesson(f.eight, english, f.first))).timetable;
+    await call(editor, 'PUT', '/' + other._id, { day: 'Wednesday' }, 403);
+    await call(editor, 'DELETE', '/' + other._id, undefined, 403);
+    const path = '/' + (await add(lesson(f.sevenB, english, f.first, 'Friday'))).timetable._id;
+    await add(lesson(f.sevenA, english, f.first, 'Friday', '07:20', '08:00'), 409);
+    await call(f.admin, 'PUT', '/teachers/' + teacher._id, { assignedClasses: asIds([f.sevenA, f.four]) });
+    assert.deepEqual(asIds(await list()).sort(), asIds([f.sevenA, f.four]).sort());
+    await add(lesson(f.sevenB, english, f.first, 'Tuesday'), 403);
+    await call(editor, 'PUT', path, { day: 'Wednesday' }, 403);
+    await call(editor, 'DELETE', path, undefined, 403);
+    assert.equal((await classView(f, f.sevenB)).results.length, 1);
+    await mode(f, 'class');
+    assert.equal((await list()).find(c => c._id === String(f.four._id)).canManage, false);
+    await add(lesson(f.four, english), 403);
+    await add(lesson(f.sevenA, english, editor, 'Thursday'));
+  });
+
+  await t.test('class-side subject assignments also authorize create, edit and delete in that stream only', async () => {
+    const f = await fixture('class-side');
+    await Class.updateOne({ school: f.school, _id: f.eight._id }, { $addToSet: { teachers: f.second._id } });
+    const classes = (await call(f.second, 'GET', '/teacher')).classes;
+    assert.deepEqual(asIds(classes.filter(c => c.canManage)).sort(), asIds([f.sevenA, f.sevenB, f.eight]).sort());
+    const lessonInEight = lesson(f.eight, maths, f.second);
+    const saved = await call(f.second, 'POST', '/class-teacher', lessonInEight, 201);
+    const path = '/' + saved.timetable._id;
+    await call(f.second, 'PUT', path, { day: 'Wednesday' });
+    await call(f.second, 'DELETE', path);
+    await Class.updateOne({ school: f.school, _id: f.eight._id }, { $pull: { teachers: f.second._id } });
+    await call(f.second, 'POST', '/class-teacher', lessonInEight, 403);
+  });
+
+  await t.test('a Basic 7 class teacher manages all subject-taught classes without teaching in them', async () => {
+    const f = await fixture('D');
+    await mode(f, 'subject');
+    await Class.updateMany({ school: f.school, _id: { $in: [f.five._id, f.early._id] } },
+      { $unset: { classTeacher: 1 } });
+    await Class.updateOne({ school: f.school, _id: f.eight._id },
+      { $set: { classTeacher: f.second._id, teachers: [f.second._id] } });
+    // The planner is only the Basic 7A class teacher. No teaching assignments.
+    await Teacher.updateOne({ school: f.school, user: f.first._id },
+      { $set: { assignedClasses: [], subjects: [] } });
+    await Teacher.updateOne({ school: f.school, user: f.second._id }, {
+      $addToSet: { assignedClasses: { $each: [f.four._id, f.five._id, f.six._id, f.nine._id] } },
+      $set: { timetableSubjects: [{ class: f.eight._id, subjects: [maths._id] }] }
+    });
+    const all = [f.four, f.five, f.six, f.sevenA, f.sevenB, f.eight, f.nine];
+    const classes = (await own(f)).classes;
+    assert.deepEqual(asIds(classes).sort(), asIds(all).sort());
+    assert.deepEqual(asIds(classes.filter(row => row.isClassTeacher)), asIds([f.sevenA]));
+    assert.ok(classes.every(row => row.canManage && row.canAdd && !row.subjects.length));
+    const options = classes.find(row => row._id === String(f.eight._id)).subjectTeachers;
+    assert.deepEqual(asIds(options), asIds([f.second]));
+    assert.deepEqual(asIds(options[0].subjects), asIds([maths]));
+
+    const add = (body, status = 201) => call(f.first, 'POST', '/class-teacher', body, status);
+    for (const cls of all) {
+      const result = await add(lesson(cls, maths, f.second));
+      const path = '/' + result.timetable._id;
+      assert.equal(result.timetable.teacher._id, String(f.second._id));
+      const edited = await call(f.first, 'PUT', path, { day: 'Tuesday' });
+      assert.equal(edited.timetable.day, 'Tuesday');
+      const week = await call(f.first, 'GET', '/teacher/class?classId=' + cls._id);
+      assert.deepEqual(names(week.timetable), ['MATHEMATICS']);
+      await call(f.first, 'DELETE', path);
+    }
+    const existing = (await create(f, lesson(f.eight, maths, f.second))).timetable;
+    const path = '/' + existing._id;
+    await call(f.first, 'PUT', path, { day: 'Thursday' });
+    await call(f.first, 'PUT', path, { subjectId: english._id }, 403);
+    assert.deepEqual(names((await call(f.second, 'GET', '/teacher')).timetable), ['MATHEMATICS']);
+    assert.deepEqual((await own(f)).timetable, []);
+    await add(lesson(f.eight, english, f.second, 'Friday'), 403);
+    await add(lesson(f.eight, maths, f.first, 'Friday'), 403);
+    await add(lesson(f.eight, maths, a.second, 'Friday'), 400);
+    await add(lesson(a.eight, english, a.first, 'Friday'), 403);
+    await add(lesson(f.kg, english, f.second), 403);
+    await add(lesson(f.early, english, f.second), 403);
+    await add(lesson(f.sevenB, english, f.second, 'Thursday', '07:20', '08:00'), 409);
+    await add(lesson(f.four, maths, f.second, 'Thursday', '07:40', '08:20'));
+    const race = await Promise.all([
+      add(lesson(f.eight, maths, f.second, 'Wednesday'), null),
+      call(f.second, 'POST', '/class-teacher', lesson(f.eight, maths, f.second, 'Wednesday'), null)
+    ]);
+    assert.deepEqual(race.map(r => r.status).sort(), [201, 409]);
+    await call(f.first, 'DELETE', path);
+    assert.ok(!(await classView(f, f.eight)).results.some(item => item._id === existing._id));
+  });
+
+  for (const isCoTeacher of [false, true]) {
+    const role = isCoTeacher ? 'co-class teacher' : 'class teacher';
+    await t.test('every Basic 4–9 ' + role + ' manages all grades and streams without subject assignments', async () => {
+      const f = await fixture(isCoTeacher ? 'co' : 'main');
+      await mode(f, 'subject');
+      const grades = [f.four, f.five, f.six, f.sevenA, f.sevenB, f.eight, f.nine];
+      const planners = grades.map(cls => ({
+        ...f.first, _id: id(), name: cls.name + (cls.stream || '') + ' teacher', email: id() + '@test.invalid'
+      }));
+      await User.collection.insertMany(planners);
+      await Teacher.insertMany(planners.map(user => ({ school: f.school, user: user._id })));
+      await Teacher.updateOne({ school: f.school, user: f.second._id }, { $set: { assignedClasses: asIds(grades) } });
+      for (const [index, home] of grades.entries()) {
+        await call(f.admin, 'POST', '/classes/' + home._id + '/assign-class-teacher',
+          { teacherId: planners[index]._id, isCoTeacher });
+      }
+      for (const [index, planner] of planners.entries()) {
+        const { classes } = await call(planner, 'GET', '/teacher');
+        assert.deepEqual(asIds(classes.filter(cls => cls.isClassTeacher)), [String(grades[index]._id)]);
+        assert.deepEqual(asIds(classes.filter(cls => cls.canManage)).sort(), asIds(grades).sort(), planner.name);
+        for (const target of grades) {
+          const created = await call(planner, 'POST', '/class-teacher', lesson(target, maths, f.second), 201);
+          const path = '/' + created.timetable._id;
+          const edited = await call(planner, 'PUT', path, { day: 'Friday' });
+          assert.equal(edited.timetable.class._id, String(target._id));
+          assert.equal(edited.timetable.day, 'Friday');
+          await call(planner, 'DELETE', path);
+        }
+      }
+      assert.equal(await Timetable.countDocuments({ school: f.school }), 0);
+    });
+  }
+
+  await t.test('shared rights follow Basic 4–6 mode and both class roles, including on stale forms', async () => {
+    const f = await fixture('E');
+    // Isolate shared management from direct subject assignments in this stream.
+    await Teacher.updateOne({ school: f.school, user: f.first._id }, { $pull: { assignedClasses: f.sevenB._id } });
+    await Class.updateOne({ school: f.school, _id: f.sevenA._id }, { $set: { classTeacher: f.second._id } });
+    const access = async (user, cls) => (await call(user, 'GET', '/teacher')).classes
+      .find(item => item._id === String(cls._id));
+    const add = (user, data, expected = 201) => call(user, 'POST', '/class-teacher', data, expected);
+    const otherLesson = lesson(f.sevenB, maths, f.second);
+    // Basic 5 is still on the school's original workflow, Basic 7–9 use subject teaching.
+    assert.equal(await access(f.first, f.sevenB), undefined);
+    assert.equal((await access(f.second, f.nine)).canManage, true);
+    await add(f.first, otherLesson, 403);
+    await mode(f, 'subject');
+    assert.equal((await access(f.first, f.sevenB)).canManage, true);
+    const seven = (await add(f.first, otherLesson)).timetable;
+    const four = (await add(f.second, lesson(f.four, english, f.first))).timetable;
+    await mode(f, 'class');
+    assert.equal(await access(f.first, f.sevenB), undefined);
+    assert.equal(await access(f.second, f.four), undefined);
+    assert.equal((await access(f.second, f.nine)).canManage, true);
+    for (const [user, entry] of [[f.first, seven], [f.second, four]]) {
+      await add(user, { classId: entry.class._id, teacherId: entry.teacher._id, subjectId: entry.subjectId,
+        day: 'Friday', startTime: '10:00', endTime: '10:40' }, 403);
+      await call(user, 'PUT', '/' + entry._id, { day: 'Friday' }, 403);
+      await call(user, 'DELETE', '/' + entry._id, undefined, 403);
+    }
+    assert.deepEqual(names((await classView(f, f.four)).results), ['ENGLISH']);
+    await mode(f, 'subject');
+    await call(f.first, 'PUT', '/' + seven._id, { day: 'Friday' });
+    // Switching to co-class teacher preserves access while Basic 5 uses subject teaching.
+    const appoint = (cls, teacherId) => call(f.admin, 'POST', '/classes/' + cls._id + '/assign-class-teacher',
+      { teacherId, isCoTeacher: true });
+    await appoint(f.five, f.first._id);
+    assert.equal((await access(f.first, f.sevenB)).canManage, true);
+    await call(f.first, 'PUT', '/' + seven._id, { day: 'Thursday' });
+    await mode(f, 'class');
+    assert.equal((await access(f.first, f.five)).canManage, false);
+    assert.equal(await access(f.first, f.sevenB), undefined);
+    await call(f.first, 'DELETE', '/' + seven._id, undefined, 403);
+    // Basic 9 co-class teachers can still manage all Basic 7–9 streams.
+    await appoint(f.nine, f.first._id);
+    assert.equal((await access(f.first, f.sevenB)).canManage, true);
+    await call(f.first, 'PUT', '/' + seven._id, { day: 'Friday' });
+    await add(f.first, lesson(f.four, english, f.first), 403);
+    await appoint(f.nine, 'none');
+    // Other subject assignments and a class-taught Basic 5 role do not grant this unassigned stream.
+    assert.equal(await access(f.first, f.sevenB), undefined);
+    await add(f.first, otherLesson, 403);
+    await call(f.first, 'PUT', '/' + seven._id, { day: 'Wednesday' }, 403);
+    await call(f.first, 'DELETE', '/' + seven._id, undefined, 403);
+    await call(f.second, 'DELETE', '/' + seven._id);
   });
 });

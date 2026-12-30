@@ -21,11 +21,13 @@ function teachingMode(cls, school) {
 
 // Use the same membership records as Manage Teachers and Manage Classes. A class
 // teacher role on its own does not confer subject-teaching assignments.
+function teachesInClass(teacher, cls) {
+  return teacher?.assignedClasses?.some(id => sameId(id, cls)) ||
+    cls.teachers?.some(id => sameId(id, teacher?.user));
+}
+
 function assignedSubjects(teacher, cls) {
-  if (!teacher) return [];
-  const assigned = teacher.assignedClasses?.some(id => sameId(id, cls)) ||
-    cls.teachers?.some(id => sameId(id, teacher.user));
-  if (!assigned) return [];
+  if (!teachesInClass(teacher, cls)) return [];
   const restriction = teacher.timetableSubjects?.find(row => sameId(row.class, cls));
   return (cls.subjects || []).filter(subject =>
     teacher.subjects?.some(id => sameId(id, subject)) &&
@@ -127,6 +129,6 @@ function sortLessons(entries) {
 }
 
 module.exports = {
-  sameId, isId, fail, className, teachingMode, assignedSubjects, validSubjectSelections,
+  sameId, isId, fail, className, teachingMode, teachesInClass, assignedSubjects, validSubjectSelections,
   lessonSubject, clock, period, checkClashes, sortLessons
 };

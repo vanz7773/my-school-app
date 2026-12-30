@@ -7,7 +7,7 @@ const User = require('../models/User');
 const Term = require('../models/term');
 const School = require('../models/School');
 const {
-  sameId, isId, fail, className, teachingMode, assignedSubjects, lessonSubject,
+  sameId, isId, fail, className, teachingMode, teachesInClass, assignedSubjects, lessonSubject,
   clock, period, checkClashes, sortLessons
 } = require('../services/timetable');
 
@@ -95,7 +95,29 @@ function teacherLabels(users) {
 
 const subjectOption = ({ _id, name }) => ({ _id, name });
 
-// A class teacher plans the whole class, even if they have no subject assignment.
+function hasClassRole(cls, userId) {
+  return sameId(cls.classTeacher, userId) || sameId(cls.coClassTeacher, userId);
+}
+
+// A class teacher or co-class teacher in any subject-taught Basic 4–9
+// class plans the whole group, regardless of personal subject assignments.
+function managesSubjectTimetables(classes, userId, settings) {
+  return classes.some(cls => hasClassRole(cls, userId) && teachingMode(cls, settings) === 'subject');
+}
+
+// An assignment grants management of that stream only. A class or co-class
+// appointment in a subject-taught grade also grants the shared group above.
+// The teacher chosen to teach a lesson is validated separately by subject.
+function classTimetableAccess(cls, settings, editor, shared = false) {
+  const mode = teachingMode(cls, settings);
+  const isClassTeacher = hasClassRole(cls, editor.user);
+  const assigned = Boolean(teachesInClass(editor, cls));
+  const canManage = mode === 'subject'
+    ? shared || isClassTeacher || assigned
+    : sameId(cls.classTeacher, editor.user);
+  return { mode, isClassTeacher, canManage, visible: canManage || isClassTeacher || assigned };
+}
+
 // Only include colleagues and subjects that can actually be scheduled in that stream.
 async function subjectTeachersByClass(school, classes) {
   const choices = new Map();
@@ -188,34 +210,34 @@ exports.getFilteredTimetable = handler(async (req, res) => {
 
 exports.getTeacherTimetable = handler(async (req, res) => {
   const { _id, school } = req.user;
-  const teacher = await Teacher.findOne({ user: _id, school }).select(teacherFields).lean();
-  const term = await timetableTerm(school, req.query.termId);
-  const [timetable, classes] = await Promise.all([
-    listLessons(school, term?._id, { teacher: _id }),
-    timetableClasses({ school, $or: [
-      { classTeacher: _id }, { coClassTeacher: _id }, { teachers: _id },
-      { _id: { $in: teacher?.assignedClasses || [] } }
-    ] })
+  const [teacher, term, classes] = await Promise.all([
+    Teacher.findOne({ user: _id, school }).select(teacherFields).lean(),
+    timetableTerm(school, req.query.termId),
+    timetableClasses({ school })
   ]);
-  const managed = classes.filter(cls =>
-    sameId(cls.classTeacher, _id) && teachingMode(cls, req.school) === 'subject'
-  );
-  const choices = await subjectTeachersByClass(school, managed);
-  res.json({
-    success: true, timetable, term,
-    classes: classes.map(cls => {
-      const mode = teachingMode(cls, req.school);
-      // Older teacher clients still use the signed-in teacher's personal subjects.
-      const subjects = mode === 'subject' ? assignedSubjects(teacher, cls) : cls.subjects || [];
-      const subjectTeachers = choices.get(String(cls._id));
-      return {
-        _id: cls._id, name: cls.name, stream: cls.stream, classDisplayName: className(cls),
-        canManage: sameId(cls.classTeacher, _id), mode,
-        subjects: subjects.map(subjectOption),
-        ...(subjectTeachers && { subjectTeachers })
-      };
-    })
-  });
+  const shared = managesSubjectTimetables(classes, _id, req.school);
+  const editor = teacher || { user: _id };
+  const plannable = [];
+  const options = [];
+  for (const cls of classes) {
+    const { mode, isClassTeacher, canManage, visible } = classTimetableAccess(cls, req.school, editor, shared);
+    if (!visible) continue;
+    if (canManage && mode === 'subject') plannable.push(cls);
+    const subjects = mode === 'subject' ? assignedSubjects(teacher, cls) : cls.subjects || [];
+    options.push({
+      _id: cls._id, name: cls.name, stream: cls.stream, classDisplayName: className(cls),
+      isClassTeacher, canManage, canAdd: canManage, mode, subjects: subjects.map(subjectOption)
+    });
+  }
+  const [timetable, choices] = await Promise.all([
+    listLessons(school, term?._id, { teacher: _id }),
+    subjectTeachersByClass(school, plannable)
+  ]);
+  for (const option of options) {
+    const teachers = choices.get(String(option._id));
+    if (teachers) option.subjectTeachers = teachers;
+  }
+  res.json({ success: true, timetable, term, classes: options });
 });
 
 exports.getTeacherClassTimetable = handler(async (req, res) => {
@@ -268,12 +290,23 @@ async function loadEntry(id, school, session) {
   return entry;
 }
 
-async function checkClassTeacher(user, classId, session) {
+// Check the signed-in editor's current assignments in the same transaction
+// as the write, even when the lesson is being taught by a different teacher.
+async function checkLessonEditor(user, cls, settings, session) {
   if (user.role !== 'teacher') return;
-  const assigned = await Class.exists({
-    school: user.school, _id: classId, classTeacher: user._id
-  }).session(session);
-  if (!assigned) fail(403, 'Only the assigned class teacher can manage this class timetable.');
+  if (!cls) fail(403, 'Class not available.');
+  const editor = await Teacher.findOne({ school: user.school, user: user._id })
+    .select('user assignedClasses').session(session).lean();
+  const access = classTimetableAccess(cls, settings, editor || { user: user._id });
+  if (access.canManage) return;
+  if (access.mode === 'subject') {
+    const appointments = await Class.find({
+      school: user.school,
+      $or: [{ classTeacher: user._id }, { coClassTeacher: user._id }]
+    }).select('name displayName classTeacher coClassTeacher').session(session).lean();
+    if (managesSubjectTimetables(appointments, user._id, settings)) return;
+  }
+  fail(403, 'You do not have permission to manage this class timetable.');
 }
 
 async function resolveLessonTeacher(user, body, entry, cls, mode, session) {
@@ -291,7 +324,7 @@ async function resolveLessonTeacher(user, body, entry, cls, mode, session) {
     return assigned;
   }
   const existing = entry?.teacher || (user.role === 'teacher' ? user._id : null);
-  // checkClassTeacher has verified the editor. Subject teaching also verifies the
+  // checkLessonEditor has verified the editor. Subject teaching also verifies the
   // chosen teacher against this exact class and subject inside the transaction.
   if (mode !== 'subject' && user.role === 'teacher' && requested && !sameId(requested, existing)) {
     fail(403, 'Only an administrator can change the assigned teacher.');
@@ -313,11 +346,11 @@ async function saveLesson(req, res) {
     if (entry && user.role === 'teacher' && !sameId(entry.class, classId)) {
       fail(403, 'Only an administrator can move a lesson to another class.');
     }
-    await checkClassTeacher(user, classId, session);
     const cls = await Class.findOne({ school, _id: classId }).select(classFields)
       .populate('subjects', 'name shortName aliases').session(session);
-    if (!cls) fail(404, 'Class not found.');
+    if (!cls) fail(user.role === 'teacher' ? 403 : 404, 'Class not available.');
     const mode = teachingMode(cls, settings);
+    await checkLessonEditor(user, cls, settings, session);
     const teacher = await resolveLessonTeacher(user, body, entry, cls, mode, session);
     let offered = cls.subjects;
     if (mode === 'subject') {
@@ -364,9 +397,13 @@ exports.createClassTeacherTimetable = handler(saveLesson);
 exports.updateTimetableEntry = handler(saveLesson);
 
 exports.deleteTimetableEntry = handler(async (req, res) => {
-  await writeSchedule(req.user.school, async session => {
+  await writeSchedule(req.user.school, async (session, settings) => {
     const entry = await loadEntry(req.params.id, req.user.school, session);
-    await checkClassTeacher(req.user, entry.class, session);
+    if (req.user.role === 'teacher') {
+      const cls = await Class.findOne({ _id: entry.class, school: req.user.school })
+        .select('name displayName classTeacher coClassTeacher teachers').session(session).lean();
+      await checkLessonEditor(req.user, cls, settings, session);
+    }
     await entry.deleteOne({ session });
   });
   res.json({ success: true, message: 'Timetable entry deleted successfully' });
