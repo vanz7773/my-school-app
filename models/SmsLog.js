@@ -6,6 +6,8 @@ const smsLogSchema = new mongoose.Schema({
     ref: 'School',
     required: true
   },
+  bulkBatchId: mongoose.Schema.Types.ObjectId,
+  retryAttemptId: mongoose.Schema.Types.ObjectId,
   recipientPhone: {
     type: String,
     required: true
@@ -32,6 +34,8 @@ const smsLogSchema = new mongoose.Schema({
     default: Date.now
   }
 }, { timestamps: true });
+
+smsLogSchema.index({ school: 1, bulkBatchId: 1, status: 1 }, { partialFilterExpression: { bulkBatchId: { $exists: true } } });
 
 // Prevent exact duplicate SMS within 24 hours
 smsLogSchema.index({ school: 1, recipientPhone: 1, message: 1, sentAt: -1 });

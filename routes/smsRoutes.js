@@ -10,6 +10,7 @@ router.get('/settings', smsController.getSettings);
 router.put('/settings', smsController.updateSettings);
 router.get('/balance', smsController.getBalance);
 router.get('/logs', smsController.getLogs);
+router.post('/logs/:id/retry', smsController.retryBulkSms);
 router.get('/non-teaching-staff', smsController.getNonTeachingStaff);
 router.post('/non-teaching-staff', smsController.createNonTeachingStaff);
 router.put('/non-teaching-staff/:id', smsController.updateNonTeachingStaff);

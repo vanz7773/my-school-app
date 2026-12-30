@@ -1,3 +1,4 @@
+const { Types } = require('mongoose');
 const smsService = require('../services/smsService');
 const SmsLog = require('../models/SmsLog');
 const SchoolSmsSettings = require('../models/SchoolSmsSettings');
@@ -74,7 +75,7 @@ exports.getLogs = async (req, res) => {
 
     res.json({
       success: true,
-      logs,
+      logs: logs.map(log => ({ ...log.toObject(), canRetry: smsService.canRetryLog(log) })),
       totalPages: Math.ceil(total / limit),
       currentPage: parseInt(page),
       total
@@ -249,6 +250,7 @@ exports.sendBulkSms = async (req, res) => {
 
     const result = await smsService.sendSms({
       schoolId: req.user.school,
+      bulkBatchId: new Types.ObjectId(),
       recipients: phones,
       message,
       messageType,
@@ -265,6 +267,54 @@ exports.sendBulkSms = async (req, res) => {
     });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+exports.retryBulkSms = async (req, res) => {
+  const school = req.user.school;
+  if (!school || !/^[a-f0-9]{24}$/i.test(req.params.id)) {
+    return res.status(400).json({ message: 'Invalid SMS log or school.' });
+  }
+  let claim;
+  let submitted = false;
+  try {
+    const log = await SmsLog.findOne({ school, _id: req.params.id });
+    if (!log) return res.status(404).json({ message: 'SMS log not found.' });
+    if (!smsService.canRetryLog(log)) {
+      return res.status(409).json({ message: 'This message is no longer available for retry.' });
+    }
+
+    const group = log.bulkBatchId ? { bulkBatchId: log.bulkBatchId } : { _id: log._id };
+    const retryAttemptId = new Types.ObjectId();
+    claim = { school, ...group, retryAttemptId, status: 'pending' };
+    await SmsLog.updateMany({ school, ...group, status: 'failed' }, {
+      $set: { status: 'pending', retryAttemptId }
+    });
+    const phones = await SmsLog.distinct('recipientPhone', claim);
+    if (!phones.length) return res.status(409).json({ message: 'Another retry has already started.' });
+
+    const sentPhones = await SmsLog.distinct('recipientPhone', {
+      school, message: log.message, status: 'sent', recipientPhone: { $in: phones },
+      sentAt: { $gte: log.sentAt }
+    });
+    if (sentPhones.length) {
+      await SmsLog.updateMany({ ...claim, recipientPhone: { $in: sentPhones } }, {
+        $set: { status: 'skipped', apiResponse: 'Already sent since the original attempt.' }
+      });
+    }
+    const alreadySent = new Set(sentPhones);
+    const recipients = phones.filter(phone => !alreadySent.has(phone));
+    if (recipients.length) {
+      submitted = true;
+      await smsService.sendSms({ schoolId: school, recipients, message: log.message,
+        messageType: log.messageType, bypassDuplicateCheck: true, retryClaim: claim });
+    }
+    res.json({ success: true, sent: recipients.length, skipped: sentPhones.length });
+  } catch (error) {
+    if (claim && !submitted) {
+      await SmsLog.updateMany(claim, { $set: { status: 'failed' } }).catch(console.error);
+    }
+    res.status(500).json({ message: error.message });
   }
 };
 

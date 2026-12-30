@@ -53,7 +53,16 @@ class SmsService {
     }
   }
 
-  async sendSms({ schoolId, recipients, message, messageType, bypassDuplicateCheck = false }) {
+  canRetryLog(log) {
+    if (log.status !== 'failed') return false;
+    if (log.bulkBatchId || log.retryAttemptId) return true;
+    // Older logs have no batch identifier. Only replay a known pre-send credit failure.
+    return log.messageType !== 'system' && typeof log.apiResponse === 'string' &&
+      /^(Insufficient SMS Balance\.|Only \d+ SMS units are currently available)/i.test(log.apiResponse);
+  }
+
+  async sendSms({ schoolId, recipients, message, messageType, bypassDuplicateCheck = false, bulkBatchId, retryClaim }) {
+    let providerMayHaveAccepted = false;
     try {
       const apiKey = process.env.ARKESEL_API_KEY;
       if (!apiKey) throw new Error('ARKESEL_API_KEY is not configured');
@@ -145,11 +154,13 @@ class SmsService {
         sms: message
       });
       
+      providerMayHaveAccepted = true;
       const response = await axios.get(
         `${ARKESEL_API_URL}?${params.toString()}`
       );
 
       if (!isSuccessfulProviderResponse(response.data)) {
+        providerMayHaveAccepted = !(response.data?.code || response.data?.status);
         const providerMessage = response.data?.message || 'SMS provider rejected the request';
         const providerError = new Error(providerMessage);
         providerError.response = { data: response.data };
@@ -164,10 +175,13 @@ class SmsService {
         message,
         messageType,
         status: 'sent',
+        bulkBatchId,
         apiResponse: response.data
       }));
 
-      if (logsToCreate.length > 0) {
+      if (retryClaim) {
+        await SmsLog.updateMany(retryClaim, { $set: { status: 'sent', apiResponse: response.data, sentAt: new Date() } });
+      } else if (logsToCreate.length > 0) {
         await SmsLog.insertMany(logsToCreate);
       }
 
@@ -188,14 +202,18 @@ class SmsService {
       console.error('SMS Send Error:', error.response?.data || error.message);
       
       // Log failure if we got past basic validation
-      if (schoolId && recipients && message) {
+      const status = (bulkBatchId || retryClaim) && providerMayHaveAccepted ? 'pending' : 'failed';
+      if (retryClaim) {
+        await SmsLog.updateMany(retryClaim, { $set: { status, apiResponse: error.response?.data || error.message } });
+      } else if (schoolId && recipients && message) {
         const failedPhones = error.formattedRecipients || normalizeRecipients(recipients);
         const logsToCreate = failedPhones.map(phone => ({
           school: schoolId,
           recipientPhone: phone || 'unknown',
           message,
           messageType: messageType || 'custom',
-          status: 'failed',
+          bulkBatchId,
+          status,
           apiResponse: error.response?.data || error.message
         }));
         await SmsLog.insertMany(logsToCreate).catch(console.error);
