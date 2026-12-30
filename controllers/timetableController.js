@@ -1,392 +1,317 @@
-// controllers/timetableController.js
+const mongoose = require('mongoose');
 const Timetable = require('../models/Timetable');
 const Student = require('../models/Student');
 const Teacher = require('../models/Teacher');
 const Class = require('../models/Class');
 const User = require('../models/User');
+const Term = require('../models/term');
+const School = require('../models/School');
+const {
+  sameId, isId, fail, className, teachingMode, assignedSubjects, lessonSubject,
+  clock, period, checkClashes, sortLessons
+} = require('../services/timetable');
 
-// Helper: resolve teacher user id from either a teacher user-id or a teacher-doc id
-async function resolveTeacherUserId(candidateId, schoolId) {
-  if (!candidateId) return null;
+const classFields = 'name stream displayName subjects classTeacher coClassTeacher teachers';
+const teacherFields = 'user assignedClasses subjects timetableSubjects';
 
-  // If candidateId corresponds to a User in this school with role 'teacher' -> return it
-  const userAsTeacher = await User.findOne({ _id: candidateId, role: 'teacher', school: schoolId }).select('_id');
-  if (userAsTeacher) return userAsTeacher._id;
-
-  // Otherwise, maybe candidateId is a Teacher document id => fetch Teacher doc and return its user
-  const teacherDoc = await Teacher.findOne({ _id: candidateId, school: schoolId }).select('user');
-  if (teacherDoc) return teacherDoc.user;
-
-  return null;
-}
-
-// ==============================
-// Helper: Normalize class names safely
-// ==============================
-function normalizeClass(cls) {
-  if (!cls) return null;
-
-  const name = cls.name || "Unassigned";
-  const classDisplayName =
-    cls.displayName ||
-    cls.classDisplayName ||
-    (cls.stream ? `${name}${cls.stream}` : name);
-
-  return {
-    ...cls.toObject?.() ?? cls,
-    name,
-    classDisplayName
+function handler(work) {
+  return async (req, res) => {
+    try {
+      if (!req.user.school) fail(403, 'School access required.');
+      await work(req, res);
+    } catch (error) {
+      const status = error.status || 500;
+      if (status === 500) console.error('Timetable error:', error);
+      res.status(status).json({
+        success: false,
+        message: status === 500 ? 'Unable to process the timetable. Please try again.' : error.message
+      });
+    }
   };
 }
 
-// ----------------------
-// Admin: Filter timetable by class/teacher/day (Scoped by school)
-exports.getFilteredTimetable = async (req, res) => {
-  const { classId, teacherId, day } = req.query;
-  const filter = { school: req.user.school };
+function recordId(value) {
+  if (!isId(value)) fail(400, 'Invalid timetable selection.');
+  return value;
+}
 
-  if (classId) filter.class = classId;
-  if (day) filter.day = day;
+async function resolveTeacherUserId(candidateId, school, session = null) {
+  if (!isId(candidateId)) return null;
+  const user = await User.findOne({ _id: candidateId, role: 'teacher', school }).select('_id').session(session);
+  if (user) return user._id;
+  const profile = await Teacher.findOne({ _id: candidateId, school }).select('user').session(session);
+  if (!profile) return null;
+  const linked = await User.exists({ _id: profile.user, role: 'teacher', school }).session(session);
+  return linked?._id;
+}
 
-  try {
-    if (teacherId) {
-      const resolvedTeacherUserId = await resolveTeacherUserId(teacherId, req.user.school);
-      if (!resolvedTeacherUserId) {
-        return res.status(400).json({ success: false, message: 'Invalid teacherId' });
+function normalizeClass(cls) {
+  return cls ? { ...(cls.toObject?.() ?? cls), classDisplayName: className(cls) } : null;
+}
+
+async function resolveTerm(school, termId, session = null) {
+  if (termId === 'weekly') return null;
+  const now = new Date();
+  const filter = termId === undefined
+    ? { startDate: { $lte: now }, endDate: { $gte: now } }
+    : { _id: recordId(termId) };
+  const term = await Term.findOne({ school, ...filter }).sort({ startDate: -1 }).select('_id').session(session);
+  if (termId !== undefined && !term) fail(404, 'Term not found for this school.');
+  return term?._id ?? null;
+}
+
+async function listLessons(school, term, filters) {
+  const entries = await Timetable.find({
+    school, term: term ? { $in: [term, null] } : null, ...filters
+  })
+    .populate({ path: 'class', match: { school }, select: 'name stream displayName' })
+    .populate({ path: 'teacher', match: { school }, select: 'name email' })
+    .lean();
+  return sortLessons(entries.map(entry => ({
+    ...entry, class: normalizeClass(entry.class),
+    startTime: clock(entry.startTime), endTime: clock(entry.endTime)
+  })));
+}
+
+function timetableClasses(filter) {
+  return Class.find(filter).select(classFields).populate('subjects', 'name shortName aliases')
+    .sort({ name: 1, stream: 1 }).lean();
+}
+
+exports.getTimetableOptions = handler(async (req, res) => {
+  const { school } = req.user;
+  const [classes, teachers, profiles, terms] = await Promise.all([
+    timetableClasses({ school }),
+    User.find({ school, role: 'teacher' }).select('name').sort({ name: 1 }).lean(),
+    Teacher.find({ school }).select(teacherFields).lean(),
+    Term.find({ school }).select('term academicYear startDate endDate').sort({ startDate: -1 }).lean()
+  ]);
+  const now = new Date();
+  const current = terms.find(term => term.startDate <= now && term.endDate >= now);
+  const byUser = new Map(profiles.map(profile => [String(profile.user), profile]));
+  const subjectClasses = classes.filter(cls => teachingMode(cls, req.school) === 'subject');
+  res.json({
+    success: true,
+    basic46Mode: req.school.timetableBasic46Mode ?? null,
+    terms,
+    currentTermId: current?._id ?? null,
+    classes: classes.map(cls => ({
+      _id: cls._id, name: className(cls), mode: teachingMode(cls, req.school),
+      classTeacher: cls.classTeacher || cls.coClassTeacher || null,
+      subjects: (cls.subjects || []).map(({ _id, name }) => ({ _id, name }))
+    })),
+    teachers: teachers.map(user => {
+      const teacher = byUser.get(String(user._id));
+      const assignments = [];
+      for (const cls of subjectClasses) {
+        const subjects = assignedSubjects(teacher, cls);
+        if (subjects.length) assignments.push({ classId: cls._id, subjectIds: subjects.map(s => s._id) });
       }
-      filter.teacher = resolvedTeacherUserId;
+      return { ...user, assignments };
+    })
+  });
+});
+
+exports.setTeachingMode = handler(async (req, res) => {
+  const mode = req.body?.basic46Mode;
+  if (!['class', 'subject'].includes(mode)) fail(400, 'Choose class teaching or subject teaching.');
+  await School.updateOne({ _id: req.user.school }, { $set: { timetableBasic46Mode: mode } });
+  res.json({ success: true, basic46Mode: mode });
+});
+
+exports.getFilteredTimetable = handler(async (req, res) => {
+  const { classId, teacherId, day, termId } = req.query;
+  const { school } = req.user;
+  const filter = {};
+  if (classId) filter.class = recordId(classId);
+  if (day) {
+    if (typeof day !== 'string') fail(400, 'Invalid weekday.');
+    filter.day = day;
+  }
+  if (teacherId) {
+    filter.teacher = await resolveTeacherUserId(teacherId, school);
+    if (!filter.teacher) fail(400, 'Invalid teacher.');
+  }
+  const term = await resolveTerm(school, termId);
+  res.json({ success: true, results: await listLessons(school, term, filter) });
+});
+
+exports.getTeacherTimetable = handler(async (req, res) => {
+  const { _id, school } = req.user;
+  const teacher = await Teacher.findOne({ user: _id, school }).select(teacherFields).lean();
+  if (!teacher) fail(404, 'Teacher profile not found.');
+  const term = await resolveTerm(school, req.query.termId);
+  const [timetable, classes] = await Promise.all([
+    listLessons(school, term, { teacher: _id }),
+    timetableClasses({ school, $or: [
+      { classTeacher: _id }, { coClassTeacher: _id }, { teachers: _id },
+      { _id: { $in: teacher.assignedClasses || [] } }
+    ] })
+  ]);
+  res.json({
+    success: true, timetable,
+    classes: classes.map(cls => {
+      const mode = teachingMode(cls, req.school);
+      const subjects = mode === 'subject' ? assignedSubjects(teacher, cls) : cls.subjects || [];
+      return {
+        _id: cls._id, name: cls.name, stream: cls.stream, classDisplayName: className(cls),
+        canManage: sameId(cls.classTeacher, _id), mode,
+        subjects: subjects.map(({ _id, name }) => ({ _id, name }))
+      };
+    })
+  });
+});
+
+exports.getTeacherClassTimetable = handler(async (req, res) => {
+  const { school } = req.user;
+  const term = await resolveTerm(school, req.query.termId);
+  const timetable = await listLessons(school, term, { class: recordId(req.query.classId) });
+  res.json({ success: true, timetable });
+});
+
+exports.getStudentTimetable = handler(async (req, res) => {
+  if (req.user.role !== 'student') fail(403, 'Access denied.');
+  const { school } = req.user;
+  const student = await Student.findOne({ user: req.user._id, school }).select('class').lean();
+  if (!student?.class) fail(404, 'Student class not found.');
+  const term = await resolveTerm(school);
+  res.json({ success: true, timetable: await listLessons(school, term, { class: student.class }) });
+});
+
+exports.getParentTimetables = handler(async (req, res) => {
+  const { school } = req.user;
+  const children = await Student.find({ parent: req.user._id, school }).select('class user')
+    .populate({ path: 'user', match: { school }, select: 'name' }).lean();
+  if (!children.length) fail(404, 'No linked children found.');
+  const term = await resolveTerm(school);
+  const timetables = {};
+  for (const child of children) {
+    timetables[child.user?.name || String(child._id)] = child.class
+      ? await listLessons(school, term, { class: child.class }) : [];
+  }
+  res.json({ success: true, message: 'Parent timetables fetched successfully', timetables });
+});
+
+// Acquire the same school document before reading the schedule on every write.
+// MongoDB retries a conflicting transaction against a fresh snapshot, even
+// when two different app instances are inserting different lesson documents.
+async function writeSchedule(schoolId, work) {
+  let result;
+  await mongoose.connection.transaction(async session => {
+    const school = await School.findOneAndUpdate({ _id: schoolId },
+      { $inc: { timetableRevision: 1 } }, { new: true, session }).select('timetableBasic46Mode');
+    if (!school) fail(404, 'School not found.');
+    result = await work(session, school);
+  }, { readConcern: { level: 'snapshot' }, writeConcern: { w: 'majority' }, readPreference: 'primary' });
+  return result;
+}
+
+async function loadEntry(id, school, session) {
+  const entry = await Timetable.findOne({ _id: recordId(id), school }).session(session);
+  if (!entry) fail(404, 'Timetable entry not found.');
+  return entry;
+}
+
+async function checkClassTeacher(user, classId, session) {
+  if (user.role !== 'teacher') return;
+  const assigned = await Class.exists({
+    school: user.school, _id: classId, classTeacher: user._id
+  }).session(session);
+  if (!assigned) fail(403, 'Only the assigned class teacher can manage this class timetable.');
+}
+
+async function resolveLessonTeacher(user, body, entry, cls, mode, session) {
+  let requested;
+  if (body.teacherId !== undefined) {
+    requested = await resolveTeacherUserId(body.teacherId, user.school, session);
+    if (!requested) fail(400, 'Choose a teacher from this school.');
+  }
+  if (mode === 'class') {
+    const assigned = cls.classTeacher || cls.coClassTeacher || null;
+    if (requested && !sameId(assigned, requested)) fail(400, 'This lesson uses the assigned class teacher.');
+    if (assigned && !await resolveTeacherUserId(String(assigned), user.school, session)) {
+      fail(400, 'Update the class teacher in Manage Teachers.');
     }
-
-    const results = await Timetable.find(filter)
-      .populate('class', 'name stream displayName')
-      .populate('teacher', 'name email'); // teacher is a User id
-    
-    // ✅ USE normalizeClass
-    const timetable = results.map(entry => ({
-      ...entry.toObject(),
-      class: normalizeClass(entry.class)
-    }));
-    
-    res.json({ success: true, results: timetable });
-  } catch (err) {
-    console.error('Error fetching filtered timetable:', err);
-    res.status(500).json({ success: false, message: 'Error fetching timetable', error: err.message });
+    return assigned;
   }
-};
-
-// ----------------------
-// Teacher: View own timetable (Scoped by school)
-exports.getTeacherTimetable = async (req, res) => {
-  try {
-    // find Teacher profile
-    const teacher = await Teacher.findOne({
-      user: req.user._id,
-      school: req.user.school
-    });
-    if (!teacher)
-      return res.status(404).json({ success: false, message: 'Teacher profile not found' });
-
-    // find classes where teacher is either classTeacher or subject teacher
-    const classes = await Class.find({
-      school: req.user.school,
-      $or: [
-        { classTeacher: teacher.user },
-        { teachers: teacher.user }
-      ]
-    }).select('_id');
-
-    const classIds = classes.map(c => c._id);
-
-    const results = await Timetable.find({
-      school: req.user.school,
-      $or: [
-        { teacher: teacher.user },
-        { class: { $in: classIds } }
-      ],
-    })
-      .populate('class', 'name stream displayName')
-      .populate('teacher', 'name email');
-
-    // ✅ USE normalizeClass
-    const timetable = results.map(entry => ({
-      ...entry.toObject(),
-      class: normalizeClass(entry.class)
-    }));
-
-    res.json({ success: true, timetable });
-
-  } catch (err) {
-    console.error('Error fetching teacher timetable:', err);
-    res.status(500).json({
-      success: false,
-      message: 'Error fetching teacher timetable',
-      error: err.message
-    });
+  const existing = entry?.teacher || (user.role === 'teacher' ? user._id : null);
+  if (user.role === 'teacher' && requested && !sameId(requested, existing)) {
+    fail(403, 'Only an administrator can change the assigned teacher.');
   }
-};
+  if (requested) return requested;
+  const teacherId = existing || (mode === 'legacy' && cls.classTeacher);
+  const resolved = teacherId && await resolveTeacherUserId(String(teacherId), user.school, session);
+  if (!resolved) fail(400, 'Select a teacher for this lesson.');
+  return resolved;
+}
 
-// ----------------------
-// Student: View own class timetable (Scoped by school)
-exports.getStudentTimetable = async (req, res) => {
-  try {
-    if (req.user.role !== 'student')
-      return res.status(403).json({ success: false, message: 'Access denied' });
-
-    const student = await Student.findOne({
-      user: req.user._id,
-      school: req.user.school
-    }).populate('class', '_id');
-
-    if (!student)
-      return res.status(404).json({ success: false, message: 'Student not found' });
-
-    const results = await Timetable.find({
-      class: student.class._id,
-      school: req.user.school
-    })
-      .populate('teacher', 'name email')
-      .populate('class', 'name stream displayName');
-
-    // ✅ USE normalizeClass
-    const timetable = results.map(entry => ({
-      ...entry.toObject(),
-      class: normalizeClass(entry.class)
-    }));
-
-    res.json({ success: true, timetable });
-
-  } catch (err) {
-    console.error('Error fetching student timetable:', err);
-    res.status(500).json({
-      success: false,
-      message: 'Error fetching timetable',
-      error: err.message
-    });
-  }
-};
-
-// ----------------------
-// Parent: View all children's timetables (Scoped by school)
-exports.getParentTimetables = async (req, res) => {
-  try {
-    if (req.user.role !== 'parent')
-      return res.status(403).json({ success: false, message: 'Access denied' });
-
-    const children = await Student.find({
-      parent: req.user._id,
-      school: req.user.school
-    })
-      .populate('class', 'name stream displayName')
-      .populate('user', 'name');
-
-    if (!children.length)
-      return res.status(404).json({ success: false, message: 'No linked children found' });
-
-    const timetables = {};
-
-    for (const child of children) {
-      const results = await Timetable.find({
-        class: child.class._id,
-        school: req.user.school
-      })
-        .populate('teacher', 'name email')
-        .populate('class', 'name stream displayName');
-
-      // ✅ USE normalizeClass
-      const normalizedTimetable = results.map(entry => ({
-        ...entry.toObject(),
-        class: normalizeClass(entry.class)
-      }));
-
-      // Prefer student user.name if present
-      const childName = child.user?.name || String(child._id);
-      timetables[childName] = normalizedTimetable;
+async function saveLesson(req, res) {
+  const { user, body } = req;
+  const { school } = user;
+  const id = req.params.id;
+  const saved = await writeSchedule(school, async (session, settings) => {
+    const entry = id ? await loadEntry(id, school, session) : null;
+    const classId = body.classId === undefined && entry ? entry.class : recordId(body.classId);
+    if (entry && user.role === 'teacher' && !sameId(entry.class, classId)) {
+      fail(403, 'Only an administrator can move a lesson to another class.');
     }
-
-    res.json({
-      success: true,
-      message: 'Parent timetables fetched successfully',
-      timetables
-    });
-
-  } catch (err) {
-    console.error('Error fetching parent timetables:', err);
-    res.status(500).json({
-      success: false,
-      message: 'Error fetching parent timetables',
-      error: err.message
-    });
-  }
-};
-
-// ----------------------
-// Admin: Create new timetable entry
-exports.createTimetableEntry = async (req, res) => {
-  try {
-    const { classId, teacherId, subject, day, startTime, endTime } = req.body;
-
-    // Validate class
-    const cls = await Class.findOne({ _id: classId, school: req.user.school });
-    if (!cls) return res.status(404).json({ success: false, message: 'Class not found' });
-
-    // Resolve teacher user id (accepts either a User id or a Teacher doc id)
-    const resolvedTeacherUserId = await resolveTeacherUserId(teacherId, req.user.school);
-    if (!resolvedTeacherUserId) return res.status(404).json({ success: false, message: 'Teacher not found' });
-
-    const newEntry = new Timetable({
-      class: classId,
-      teacher: resolvedTeacherUserId,
-      subject,
-      day,
-      startTime,
-      endTime,
-      school: req.user.school
-    });
-
-    await newEntry.save();
-
-    const populated = await Timetable.findById(newEntry._id)
-      .populate('class', 'name stream displayName')
-      .populate('teacher', 'name email');
-
-    // ✅ USE normalizeClass
-    const normalizedTimetable = {
-      ...populated.toObject(),
-      class: normalizeClass(populated.class)
+    await checkClassTeacher(user, classId, session);
+    const cls = await Class.findOne({ school, _id: classId }).select(classFields)
+      .populate('subjects', 'name shortName aliases').session(session);
+    if (!cls) fail(404, 'Class not found.');
+    const mode = teachingMode(cls, settings);
+    const teacher = await resolveLessonTeacher(user, body, entry, cls, mode, session);
+    let offered = cls.subjects;
+    if (mode === 'subject') {
+      const profile = await Teacher.findOne({ school, user: teacher }).select(teacherFields).session(session);
+      offered = assignedSubjects(profile, cls);
+    }
+    const term = entry && body.termId === undefined
+      ? entry.term : await resolveTerm(school, body.termId, session);
+    if (user.role === 'teacher' && body.termId !== undefined) fail(403, 'Only an administrator can select a term.');
+    const lesson = {
+      school, class: cls._id, teacher, term,
+      ...lessonSubject(body, entry, offered, mode),
+      ...period(body.day ?? entry?.day, body.startTime ?? entry?.startTime, body.endTime ?? entry?.endTime)
     };
 
-    res.status(201).json({ success: true, message: 'Timetable entry created', timetable: normalizedTimetable });
-  } catch (err) {
-    console.error('Error creating timetable entry:', err);
-    res.status(500).json({ success: false, message: 'Error creating entry', error: err.message });
-  }
-};
+    // Recurring entries apply in every term. A recurring write must therefore
+    // check even terms outside the current calendar window.
+    const resources = [{ class: cls._id }];
+    if (teacher) resources.push({ teacher });
+    const candidates = await Timetable.find({
+      school, day: lesson.day, $or: resources,
+      ...(entry && { _id: { $ne: entry._id } }),
+      ...(term && { term: { $in: [term, null] } })
+    }).select('class day startTime endTime subject')
+      .populate({ path: 'class', match: { school }, select: 'name stream displayName' })
+      .session(session).lean();
+    checkClashes(lesson, candidates);
+    const record = entry || new Timetable();
+    record.set(lesson);
+    await record.save({ session });
+    await record.populate({ path: 'class', select: 'name stream displayName', match: { school } });
+    await record.populate({ path: 'teacher', select: 'name email', match: { school } });
+    return { ...record.toObject(), class: normalizeClass(record.class) };
+  });
 
-// ----------------------
-// Class Teacher: Create timetable for their own class
-exports.createClassTeacherTimetable = async (req, res) => {
-  try {
-    const { classId, subject, day, startTime, endTime } = req.body;
+  res.status(id ? 200 : 201).json({
+    success: true, message: id ? 'Timetable entry updated' : 'Timetable entry created', timetable: saved
+  });
+}
 
-    const teacher = await Teacher.findOne({ user: req.user._id, school: req.user.school });
-    if (!teacher) return res.status(404).json({ success: false, message: 'Teacher profile not found' });
+exports.createTimetableEntry = handler(saveLesson);
+exports.createClassTeacherTimetable = handler(saveLesson);
+exports.updateTimetableEntry = handler(saveLesson);
 
-    // Only classTeacher can create entries
-    const cls = await Class.findOne({
-      _id: classId,
-      school: req.user.school,
-      classTeacher: teacher.user
-    });
-
-    if (!cls) return res.status(403).json({ success: false, message: 'Only class teacher can create timetable for this class' });
-
-    const newEntry = new Timetable({
-      class: classId,
-      teacher: teacher.user,
-      subject,
-      day,
-      startTime,
-      endTime,
-      school: req.user.school
-    });
-
-    await newEntry.save();
-
-    const populated = await Timetable.findById(newEntry._id)
-      .populate('class', 'name stream displayName')
-      .populate('teacher', 'name email');
-
-    // ✅ USE normalizeClass
-    const normalizedTimetable = {
-      ...populated.toObject(),
-      class: normalizeClass(populated.class)
-    };
-
-    res.status(201).json({ success: true, message: 'Timetable entry created successfully', timetable: normalizedTimetable });
-  } catch (err) {
-    console.error('Error creating class teacher entry:', err);
-    res.status(500).json({ success: false, message: 'Error creating class teacher entry', error: err.message });
-  }
-};
-
-// ----------------------
-// Class Teacher: Update timetable entry
-exports.updateTimetableEntry = async (req, res) => {
-  try {
-    const { id } = req.params;
-    const { subject, day, startTime, endTime } = req.body;
-
-    const entry = await Timetable.findOne({ _id: id, school: req.user.school });
-    if (!entry) return res.status(404).json({ success: false, message: 'Timetable entry not found' });
-
-    if (req.user.role === 'teacher') {
-      const teacher = await Teacher.findOne({ user: req.user._id, school: req.user.school });
-      if (!teacher) return res.status(404).json({ success: false, message: 'Teacher profile not found' });
-
-      // Only class teacher can update
-      const cls = await Class.findOne({
-        _id: entry.class,
-        school: req.user.school,
-        classTeacher: teacher.user
-      });
-
-      if (!cls) return res.status(403).json({ success: false, message: 'Only class teacher can update this timetable entry' });
-    }
-
-    if (subject) entry.subject = subject;
-    if (day) entry.day = day;
-    if (startTime) entry.startTime = startTime;
-    if (endTime) entry.endTime = endTime;
-
-    await entry.save();
-
-    const populated = await Timetable.findById(entry._id)
-      .populate('class', 'name stream displayName')
-      .populate('teacher', 'name email');
-
-    // ✅ USE normalizeClass
-    const normalizedTimetable = {
-      ...populated.toObject(),
-      class: normalizeClass(populated.class)
-    };
-
-    res.json({ success: true, message: 'Timetable entry updated', timetable: normalizedTimetable });
-  } catch (err) {
-    console.error('Error updating timetable entry:', err);
-    res.status(500).json({ success: false, message: 'Error updating timetable entry', error: err.message });
-  }
-};
-
-// ----------------------
-// Class Teacher: Delete timetable entry
-exports.deleteTimetableEntry = async (req, res) => {
-  try {
-    const { id } = req.params;
-
-    const entry = await Timetable.findOne({ _id: id, school: req.user.school });
-    if (!entry) return res.status(404).json({ success: false, message: 'Timetable entry not found' });
-
-    if (req.user.role === 'teacher') {
-      const teacher = await Teacher.findOne({ user: req.user._id, school: req.user.school });
-      if (!teacher) return res.status(404).json({ success: false, message: 'Teacher profile not found' });
-
-      // Only class teacher can delete
-      const cls = await Class.findOne({
-        _id: entry.class,
-        school: req.user.school,
-        classTeacher: teacher.user
-      });
-
-      if (!cls) return res.status(403).json({ success: false, message: 'Only class teacher can delete this timetable entry' });
-    }
-
-    await entry.deleteOne();
-    res.json({ success: true, message: 'Timetable entry deleted successfully' });
-  } catch (err) {
-    console.error('Error deleting timetable entry:', err);
-    res.status(500).json({ success: false, message: 'Error deleting timetable entry', error: err.message });
-  }
-};
+exports.deleteTimetableEntry = handler(async (req, res) => {
+  await writeSchedule(req.user.school, async session => {
+    const entry = await loadEntry(req.params.id, req.user.school, session);
+    await checkClassTeacher(req.user, entry.class, session);
+    await entry.deleteOne({ session });
+  });
+  res.json({ success: true, message: 'Timetable entry deleted successfully' });
+});
 
 // ----------------------
 // Get the classTeacher for a class
@@ -471,34 +396,3 @@ exports.getTeacherAssignedClasses = async (req, res) => {
 
 // ----------------------
 // Teacher: View timetable for a specific class
-exports.getTeacherClassTimetable = async (req, res) => {
-  try {
-    const { classId } = req.query;
-
-    if (!classId)
-      return res.status(400).json({ success: false, message: "classId is required" });
-
-    const results = await Timetable.find({
-      school: req.user.school,
-      class: classId
-    })
-      .populate("class", "name stream displayName")
-      .populate("teacher", "name email");
-
-    // ✅ USE normalizeClass
-    const timetable = results.map(entry => ({
-      ...entry.toObject(),
-      class: normalizeClass(entry.class)
-    }));
-
-    res.json({ success: true, timetable });
-
-  } catch (err) {
-    console.error('Error fetching class timetable:', err);
-    res.status(500).json({
-      success: false,
-      message: "Error fetching timetable",
-      error: err.message
-    });
-  }
-};

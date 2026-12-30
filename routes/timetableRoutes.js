@@ -2,6 +2,8 @@ const express = require('express');
 const router = express.Router();
 const { protect, restrictTo } = require('../middlewares/authMiddleware');
 const {
+  getTimetableOptions,
+  setTeachingMode,
   createTimetableEntry,
   getFilteredTimetable,
   getTeacherTimetable,
@@ -13,6 +15,9 @@ const {
   getTeacherClassTimetable
 
 } = require('../controllers/timetableController');
+
+router.get('/options', protect, restrictTo('admin'), getTimetableOptions);
+router.patch('/settings', protect, restrictTo('admin'), setTeachingMode);
 
 // ✅ Admin: Create timetable entry
 router.post('/', protect, restrictTo('admin'), createTimetableEntry);

@@ -10,6 +10,13 @@ const teacherSchema = new mongoose.Schema({
   // ⭐ Multi-subject support
   subjects: [{ type: mongoose.Schema.Types.ObjectId, ref: 'Subject' }],
 
+  // Optional refinements of the existing subject list for a particular class or stream.
+  timetableSubjects: [{
+    _id: false,
+    class: { type: mongoose.Schema.Types.ObjectId, ref: 'Class', required: true },
+    subjects: [{ type: mongoose.Schema.Types.ObjectId, ref: 'Subject' }],
+  }],
+
   phone: { type: String },
   ghanaCard: { type: String },
   ntcNumber: { type: String },

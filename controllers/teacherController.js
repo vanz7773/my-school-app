@@ -5,6 +5,7 @@ const Notification = require('../models/Notification');
 const Class = require('../models/Class');
 const Subject = require('../models/Subject');
 const AuditLog = require('../models/AuditLog');
+const { validSubjectSelections, sameId } = require('../services/timetable');
 
 const recordAudit = async (req, action, resourceType, resourceId, metadata = {}) => {
   try {
@@ -50,9 +51,10 @@ exports.createTeacher = async (req, res) => {
     // Validate assigned classes
     // ---------------------------------------------
     let classIds = [];
+    let classDocs = [];
 
     if (Array.isArray(assignedClasses)) {
-      const classDocs = await Class.find({
+      classDocs = await Class.find({
         _id: { $in: assignedClasses },
         school: currentSchool,
       });
@@ -110,6 +112,11 @@ exports.createTeacher = async (req, res) => {
     }
 
     // ---------------------------------------------
+    const { timetableSubjects = [] } = req.body;
+    if (!validSubjectSelections(timetableSubjects, classDocs, subjectIds)) {
+      return res.status(400).json({ success: false, message: 'Check timetable subjects against the selected classes and subjects.' });
+    }
+
     // Create User
     // ---------------------------------------------
     const user = new User({
@@ -134,6 +141,7 @@ exports.createTeacher = async (req, res) => {
       user: user._id,
       assignedClasses: classIds,
       subjects: subjectIds,
+      timetableSubjects,
       phone: phone || "",
       bio: bio || "",
       school: currentSchool,
@@ -404,6 +412,27 @@ exports.updateTeacher = async (req, res) => {
     const user = await User.findOne({ _id: teacher.user, school: currentSchool });
     if (!user) return res.status(404).json({ success: false, message: "Linked user not found" });
 
+    const nextClasses = Array.isArray(assignedClasses) ? assignedClasses : teacher.assignedClasses;
+    const nextSubjects = subjects ? [].concat(subjects) : teacher.subjects;
+    if (Array.isArray(assignedClasses) || req.body.timetableSubjects !== undefined) {
+      const classDocs = await Class.find({ _id: { $in: nextClasses }, school: currentSchool }).select('subjects');
+      if (classDocs.length !== nextClasses.length) {
+        return res.status(400).json({ success: false, message: 'One or more assigned classes are invalid' });
+      }
+      if (req.body.timetableSubjects !== undefined) {
+        if (!validSubjectSelections(req.body.timetableSubjects, classDocs, nextSubjects)) {
+          return res.status(400).json({ success: false, message: 'Check timetable subjects against the selected classes and subjects.' });
+        }
+        teacher.timetableSubjects = req.body.timetableSubjects;
+      }
+    }
+    // Clients that only know about the original lists must preserve any narrower assignment.
+    if (req.body.timetableSubjects === undefined && (assignedClasses || subjects)) {
+      teacher.timetableSubjects = teacher.timetableSubjects
+        .filter(row => nextClasses.some(id => sameId(row.class, id)))
+        .map(row => ({ class: row.class, subjects: row.subjects.filter(id => nextSubjects.some(sub => sameId(id, sub))) }));
+    }
+
     // Update user fields
     if (name) user.name = name;
     if (email) user.email = email;
@@ -465,18 +494,6 @@ exports.updateTeacher = async (req, res) => {
 
     // Update assigned classes (sync Class.teachers)
     if (Array.isArray(assignedClasses)) {
-      const classDocs = await Class.find({
-        _id: { $in: assignedClasses },
-        school: currentSchool
-      });
-
-      if (classDocs.length !== assignedClasses.length) {
-        return res.status(400).json({
-          success: false,
-          message: "One or more assigned classes are invalid"
-        });
-      }
-
       const prevClasses = teacher.assignedClasses.map(id => id.toString());
       const newClasses = assignedClasses;
 
@@ -485,14 +502,14 @@ exports.updateTeacher = async (req, res) => {
 
       if (removed.length > 0) {
         await Class.updateMany(
-          { _id: { $in: removed } },
+          { _id: { $in: removed }, school: currentSchool },
           { $pull: { teachers: user._id } }
         );
       }
 
       if (added.length > 0) {
         await Class.updateMany(
-          { _id: { $in: added } },
+          { _id: { $in: added }, school: currentSchool },
           { $addToSet: { teachers: user._id } }
         );
       }

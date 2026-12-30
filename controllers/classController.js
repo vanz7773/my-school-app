@@ -4,6 +4,7 @@ const User = require('../models/User');
 const School = require('../models/School');
 const Teacher = require('../models/Teacher');
 const Subject = require('../models/Subject');
+const { teachingMode } = require('../services/timetable');
 const Student = require('../models/Student');
 // ✅ Create class (admin only)
 exports.createClass = async (req, res) => {
@@ -121,6 +122,7 @@ exports.getAllClasses = async (req, res) => {
 
     const classesWithCurrentStudents = classes.map((classDoc) => ({
       ...classDoc,
+      timetableMode: teachingMode(classDoc, req.school),
       students: studentsByClass[String(classDoc._id)] || [],
     }));
 

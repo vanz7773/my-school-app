@@ -20,6 +20,10 @@ const schoolSchema = new mongoose.Schema(
     features: {
       examFeesEnabled: { type: Boolean, default: false },
     },
+    // Absence preserves the original class-teacher workflow for Basic 4–6.
+    timetableBasic46Mode: { type: String, enum: ['class', 'subject'] },
+    timetableRevision: { type: Number, default: 0 },
+
     // Serializes exam-fee financial writes with feature/authorization changes per school.
     examFeesRevision: { type: Number, default: 0 },
 
