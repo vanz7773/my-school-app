@@ -1212,13 +1212,14 @@ module.exports = {
       const cleanTerm = term.trim();
       const cleanAcademicYear = academicYear.trim();
 
-      const bills = await TermBill.find({
-        school: req.user.school,
-        term: cleanTerm,
-        academicYear: cleanAcademicYear
-      })
-        .populate('student', 'isExemptFromTermFees')
-        .lean();
+      const scope = { school: req.user.school, term: cleanTerm, academicYear: cleanAcademicYear };
+      const [bills, collectionTotals] = await Promise.all([
+        TermBill.find(scope).populate('student', 'isExemptFromTermFees').lean(),
+        Payment.aggregate([
+          { $match: { ...scope, school: new mongoose.Types.ObjectId(toIdString(scope.school)) } },
+          { $group: { _id: null, collected: { $sum: '$amount' } } }
+        ])
+      ]);
 
       let totalExpected = 0;
       let totalPaid = 0;
@@ -1275,6 +1276,7 @@ module.exports = {
       return res.status(200).json({
         success: true,
         summary: {
+          totalCollected: collectionTotals[0]?.collected ?? 0,
           totalExpected,
           totalPaid,
           totalBalance,
@@ -2533,15 +2535,17 @@ module.exports = {
         return res.status(400).json({ success: false, message: 'Date is required' });
       }
 
-      const startOfDay = new Date(date);
-      startOfDay.setHours(0, 0, 0, 0);
-      const endOfDay = new Date(date);
-      endOfDay.setHours(23, 59, 59, 999);
+      const startOfDay = new Date(`${date}T00:00:00.000Z`);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(startOfDay.getTime()) ||
+          startOfDay.toISOString().slice(0, 10) !== date) {
+        return res.status(400).json({ success: false, message: 'Invalid report date' });
+      }
+      const nextDay = new Date(startOfDay.getTime() + 86400000);
 
       // Fetch payments for the given day
       const paymentQuery = {
         school: schoolId,
-        paymentDate: { $gte: startOfDay, $lte: endOfDay }
+        paymentDate: { $gte: startOfDay, $lt: nextDay }
       };
 
       if (term) paymentQuery.term = term.trim();
@@ -2593,10 +2597,9 @@ module.exports = {
       // Group payments by class
       for (const payment of payments) {
         const student = payment.student;
-        if (!student) continue;
 
-        const { className, classDisplayName } = resolveClassNames(student.class);
-        const classId = student.class?._id?.toString() || 'unassigned';
+        const { className, classDisplayName } = resolveClassNames(student?.class);
+        const classId = student?.class?._id?.toString() || 'unassigned';
         const display = classDisplayName || className;
 
         if (!classMap.has(classId)) {
@@ -2616,10 +2619,11 @@ module.exports = {
         classData.paidCount += 1;
         grandTotal += amount;
 
-        const studentName = student.user?.name || student.name || student.admissionNumber || 'Unknown Student';
+        const studentName = student?.user?.name || student?.name || student?.admissionNumber || 'Unknown Student';
 
         classData.students.push({
-          studentId: student._id,
+          paymentId: payment._id,
+          studentId: student?._id ?? null,
           studentName,
           amount,
           method: payment.method || 'Cash',
