@@ -543,34 +543,17 @@ const processAttendanceJob = async (jobData) => {
               source: 'attendance-sync'
             });
           } else {
-            // Existing entry — respect any explicit teacher overrides from the feeding fee page.
-            // Rule: 'unpaid' means teacher explicitly said "came to school but didn't pay".
-            //       Attendance sync must NOT overwrite 'unpaid' with 'present'.
-            existingStudentEntry.classFeeAmount = amountPerDay;
-            for (const [key] of Object.entries(DEFAULT_DAYS)) {
-              const currentFeedingStatus = existingStudentEntry.days[key];
-              if (fedDays.includes(key)) {
-                // Student was present in attendance — only set to 'present' if NOT already 'unpaid'
-                if (currentFeedingStatus !== 'unpaid') {
-                  existingStudentEntry.days[key] = 'present';
-                }
-                // If 'unpaid', leave it alone — teacher explicitly said no payment for this day
-              } else if (changedDays.has(key)) {
-                // Attendance changed for this day
-                const newStatus = attendanceData.days[key];
-                if (newStatus === 'absent') {
-                  existingStudentEntry.days[key] = 'absent';
-                } else if (newStatus === 'notmarked' && currentFeedingStatus !== 'unpaid') {
-                  existingStudentEntry.days[key] = 'notmarked';
-                }
-              }
+            // Clearing a day keeps the saved rate for the other days in this week.
+            if ([...changedDays].some(key => attendanceData.days[key] !== 'notmarked')) {
+              existingStudentEntry.classFeeAmount = amountPerDay;
             }
-
-            // Recalculate daysPaid and total based on actual paid days (only 'present', not 'unpaid')
-            const actualPaidDays = Object.values(existingStudentEntry.days)
-              .filter(s => s === 'present').length;
-            existingStudentEntry.daysPaid = actualPaidDays;
-            existingStudentEntry.total = actualPaidDays * amountPerDay;
+            for (const key of changedDays) {
+              const status = attendanceData.days[key];
+              if (status === 'present' && existingStudentEntry.days[key] === 'unpaid') continue;
+              existingStudentEntry.days[key] = status;
+              if (status === 'notmarked') existingStudentEntry.set(`paidAt.${key}`, null);
+            }
+            // FeedingFeeRecord's save hook recalculates per-day fees and weekly totals.
           }
         }
       }
