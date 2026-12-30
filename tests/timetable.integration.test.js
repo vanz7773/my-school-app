@@ -514,6 +514,80 @@ test('school timetables on a disposable local replica set', { skip: !uri, timeou
     });
   }
 
+  await t.test('activities reserve only their class and term with no staff or subject assignment', async () => {
+    const f = await fixture('activities');
+    await mode(f, 'class');
+    const defaults = ['BREAK', 'LIBRARY', 'WORSHIP', 'P.E', 'CLUB MEETING'];
+    assert.deepEqual((await options(f)).activities, defaults);
+    assert.deepEqual((await own(f)).activities, defaults);
+    const slot = { classId: f.five._id, day: 'Monday', startTime: '10:00', endTime: '10:20' };
+    const add = (data, status = 201) => call(f.first, 'POST', '/class-teacher', { ...slot, ...data }, status);
+    const saved = (await add({ activity: 'break' })).timetable;
+    assert.equal(saved.activity, 'BREAK');
+    assert.equal(saved.subject, 'BREAK');
+    assert.equal(saved.teacher, null);
+    assert.equal(saved.subjectId, undefined);
+    assert.deepEqual((await own(f)).timetable, []);
+    assert.equal((await call(f.student, 'GET', '/my-class')).timetable[0].activity, 'BREAK');
+    assert.equal((await call(f.parent, 'GET', '/parent')).timetables[f.student.name][0].activity, 'BREAK');
+    const clash = await create(f, lesson(f.five, maths, null, 'Monday', '10:10', '10:50'), 409);
+    assert.match(clash.message, /BREAK.*Basic 5.*Monday.*10:00.*10:20/);
+    await add({ activity: 'BUSY SLOT' }, 409);
+    assert.deepEqual((await own(f)).activities, defaults);
+    await create(f, { ...slot, termId: f.other._id, activity: 'LIBRARY' });
+    await create(f, { ...slot, termId: 'weekly', activity: 'WORSHIP' }, 409);
+    await create(f, lesson(f.eight, english, f.first, 'Monday', '10:00', '10:20'));
+    await create(f, lesson(f.five, maths, null, 'Monday', '10:20', '11:00'));
+    await add({ activity: 'WORSHIP', startTime: '10:50', endTime: '11:20' }, 409);
+    const path = '/' + saved._id;
+    const moved = await call(f.first, 'PUT', path, { startTime: '09:55' });
+    assert.equal(moved.timetable.activity, 'BREAK');
+    assert.equal(moved.timetable.teacher, null);
+    await call(f.first, 'PUT', path, { endTime: '10:21' }, 409);
+    await call(f.first, 'DELETE', path);
+    assert.equal((await classView(f, f.five)).results.length, 1);
+  });
+
+  await t.test('custom activities are reusable per school and switching to a lesson revalidates assignments', async () => {
+    const f = await fixture('clubs');
+    await mode(f, 'subject');
+    const slot = { classId: f.sevenA._id, day: 'Thursday', startTime: '09:00', endTime: '09:40' };
+    const add = (body, status = 201) => call(f.second, 'POST', '/class-teacher', { ...slot, ...body }, status);
+    for (const activity of ['', '   ', {}, ['BREAK'], 'x'.repeat(61), '<tag>']) await add({ activity }, 400);
+    await add({ activity: 'BREAK', teacherId: f.first._id }, 400);
+    await add({ activity: 'BREAK', subjectId: english._id }, 400);
+    await add({ activity: 'BREAK', endTime: '08:50' }, 400);
+    await add({ activity: 'UNAUTHORIZED', classId: f.eight._id }, 403);
+    await add({ activity: 'CROSS SCHOOL', classId: b.sevenA._id }, 403);
+    const first = (await add({ activity: '   reading   club  ' })).timetable;
+    assert.equal(first.activity, 'READING CLUB');
+    assert.equal(first.teacher, null);
+    await create(f, { ...slot, classId: f.sevenB._id, activity: 'Reading Club' });
+    assert.equal((await options(f)).activities.filter(name => name === 'READING CLUB').length, 1);
+    assert.ok((await own(f)).activities.includes('READING CLUB'));
+    assert.ok(!(await options(b)).activities.includes('READING CLUB'));
+    const path = '/' + first._id;
+    await call(f.second, 'PUT', path, { activity: null, teacherId: f.first._id, subjectId: maths._id }, 403);
+    const lessonRow = (await call(f.second, 'PUT', path, {
+      activity: null, teacherId: f.first._id, subjectId: english._id
+    })).timetable;
+    assert.equal(lessonRow.activity, undefined);
+    assert.equal(lessonRow.teacher._id, String(f.first._id));
+    const converted = (await call(f.second, 'PUT', path, { activity: 'P.E' })).timetable;
+    assert.equal(converted.teacher, null);
+    assert.equal(converted.subjectId, undefined);
+    assert.equal(converted.activity, 'P.E');
+    assert.deepEqual((await own(f)).timetable, []);
+    await Class.updateOne({ _id: f.sevenA._id }, { $set: { subjects: [] } });
+    const empty = await add({ activity: 'LIBRARY', day: 'Tuesday' });
+    assert.equal(empty.timetable.teacher, null);
+    const race = await Promise.all([
+      add({ classId: f.sevenB._id, day: 'Friday', activity: 'BREAK' }, null),
+      create(f, lesson(f.sevenB, english, f.first, 'Friday', '09:20', '10:00'), null)
+    ]);
+    assert.deepEqual(race.map(r => r.status).sort(), [201, 409]);
+  });
+
   await t.test('shared rights follow Basic 4–6 mode and both class roles, including on stale forms', async () => {
     const f = await fixture('E');
     // Isolate shared management from direct subject assignments in this stream.

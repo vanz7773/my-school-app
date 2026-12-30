@@ -13,6 +13,8 @@ const timetableSchema = new mongoose.Schema({
   },
   // Missing or null term denotes a recurring weekly lesson.
   term: { type: mongoose.Schema.Types.ObjectId, ref: 'Term', default: null },
+  // Keep subject as the display label for existing timetable readers.
+  activity: { type: String, maxlength: 60 },
   subjectId: { type: mongoose.Schema.Types.ObjectId, ref: 'Subject' },
   subject: {
     type: String,

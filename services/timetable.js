@@ -1,10 +1,29 @@
 const { getBasicLevel } = require('./reportSubjectOrder');
 
 const days = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'];
+const defaultActivities = ['BREAK', 'LIBRARY', 'WORSHIP', 'P.E', 'CLUB MEETING'];
 const sameId = (a, b) => Boolean(a && b) && String(a._id || a) === String(b._id || b);
 const isId = value => typeof value === 'string' && /^[a-f\d]{24}$/i.test(value);
 function fail(status, message) {
   throw Object.assign(new Error(message), { status });
+}
+
+function activityOptions(school) {
+  return [...new Set([...defaultActivities, ...(school.timetableActivities || [])])];
+}
+
+function lessonActivity(body, previous) {
+  // A time-only edit retains the activity. Explicit null switches back to a lesson.
+  const value = body.activity === undefined ? previous?.activity : body.activity;
+  if (value == null) return undefined;
+  const name = typeof value === 'string' ? value.trim().replace(/\s+/g, ' ').toUpperCase() : '';
+  if (!/[\p{L}\p{N}]/u.test(name) || name.length > 60 || /[<>\p{Cc}]/u.test(name)) {
+    fail(400, 'Enter an activity name of up to 60 characters.');
+  }
+  if (body.teacherId != null || body.subjectId != null || body.subject != null) {
+    fail(400, 'Choose an activity or a lesson with a subject.');
+  }
+  return name;
 }
 
 function className(cls) {
@@ -130,5 +149,5 @@ function sortLessons(entries) {
 
 module.exports = {
   sameId, isId, fail, className, teachingMode, teachesInClass, assignedSubjects, validSubjectSelections,
-  lessonSubject, clock, period, checkClashes, sortLessons
+  activityOptions, lessonActivity, lessonSubject, clock, period, checkClashes, sortLessons
 };

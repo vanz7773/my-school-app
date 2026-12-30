@@ -8,7 +8,7 @@ const Term = require('../models/term');
 const School = require('../models/School');
 const {
   sameId, isId, fail, className, teachingMode, teachesInClass, assignedSubjects, lessonSubject,
-  clock, period, checkClashes, sortLessons
+  activityOptions, lessonActivity, clock, period, checkClashes, sortLessons
 } = require('../services/timetable');
 
 const classFields = 'name stream displayName subjects classTeacher coClassTeacher teachers';
@@ -165,6 +165,7 @@ exports.getTimetableOptions = handler(async (req, res) => {
   res.json({
     success: true,
     basic46Mode: req.school.timetableBasic46Mode ?? null,
+    activities: activityOptions(req.school),
     terms,
     currentTermId: current?._id ?? null,
     classes: classes.map(cls => ({
@@ -237,7 +238,7 @@ exports.getTeacherTimetable = handler(async (req, res) => {
     const teachers = choices.get(String(option._id));
     if (teachers) option.subjectTeachers = teachers;
   }
-  res.json({ success: true, timetable, term, classes: options });
+  res.json({ success: true, timetable, term, classes: options, activities: activityOptions(req.school) });
 });
 
 exports.getTeacherClassTimetable = handler(async (req, res) => {
@@ -277,7 +278,7 @@ async function writeSchedule(schoolId, work) {
   let result;
   await mongoose.connection.transaction(async session => {
     const school = await School.findOneAndUpdate({ _id: schoolId },
-      { $inc: { timetableRevision: 1 } }, { new: true, session }).select('timetableBasic46Mode');
+      { $inc: { timetableRevision: 1 } }, { new: true, session }).select('timetableBasic46Mode timetableActivities');
     if (!school) fail(404, 'School not found.');
     result = await work(session, school);
   }, { readConcern: { level: 'snapshot' }, writeConcern: { w: 'majority' }, readPreference: 'primary' });
@@ -351,11 +352,21 @@ async function saveLesson(req, res) {
     if (!cls) fail(user.role === 'teacher' ? 403 : 404, 'Class not available.');
     const mode = teachingMode(cls, settings);
     await checkLessonEditor(user, cls, settings, session);
-    const teacher = await resolveLessonTeacher(user, body, entry, cls, mode, session);
-    let offered = cls.subjects;
-    if (mode === 'subject') {
-      const profile = await Teacher.findOne({ school, user: teacher }).select(teacherFields).session(session);
-      offered = assignedSubjects(profile, cls);
+    const activity = lessonActivity(body, entry);
+    let teacher = null;
+    let details;
+    if (activity) {
+      // Reserve the class only. Clear old staffing when converting a lesson.
+      details = { activity, subject: activity, subjectId: undefined };
+    } else {
+      const previousLesson = entry?.activity ? null : entry;
+      teacher = await resolveLessonTeacher(user, body, previousLesson, cls, mode, session);
+      let offered = cls.subjects;
+      if (mode === 'subject') {
+        const profile = await Teacher.findOne({ school, user: teacher }).select(teacherFields).session(session);
+        offered = assignedSubjects(profile, cls);
+      }
+      details = { activity: undefined, ...lessonSubject(body, previousLesson, offered, mode) };
     }
     const term = entry && body.termId === undefined
       ? entry.term : await resolveTerm(school, body.termId, session);
@@ -363,7 +374,7 @@ async function saveLesson(req, res) {
     const { day = entry?.day, startTime = entry?.startTime, endTime = entry?.endTime } = body;
     const lesson = {
       school, class: cls._id, teacher, term,
-      ...lessonSubject(body, entry, offered, mode),
+      ...details,
       ...period(day, startTime, endTime)
     };
 
@@ -379,6 +390,9 @@ async function saveLesson(req, res) {
       .populate({ path: 'class', match: { school }, select: 'name stream displayName' })
       .session(session).lean();
     checkClashes(lesson, candidates);
+    if (activity && !activityOptions(settings).includes(activity)) {
+      await School.updateOne({ _id: school }, { $addToSet: { timetableActivities: activity } }, { session });
+    }
     const record = entry || new Timetable();
     record.set(lesson);
     await record.save({ session });
