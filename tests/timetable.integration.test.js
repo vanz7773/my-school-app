@@ -95,6 +95,53 @@ test('school timetables on a disposable local replica set', { skip: !uri, timeou
   const own = f => call(f.first, 'GET', '/teacher');
   let mathsLesson, englishLesson;
 
+  await t.test('school PDF is read-only, includes shared periods and respects roles, terms and school boundaries', async () => {
+    const f = await fixture('Preview School');
+    const foreign = await fixture('Other School');
+    const get = (user, query = '', status = 200) => call(user, 'GET', '/preview' + query, undefined, status);
+    const vector = data => data.pages.map(page => Buffer.from(page, 'base64').toString()).join('');
+    await get(null, '', 401);
+    await get(f.student, '', 403);
+    await get(f.parent, '', 403);
+    await get(f.admin, '?termId=' + foreign.active._id, 404);
+    await get(f.first, '?termId=not-an-id', 400);
+    const empty = await get(f.admin);
+    assert.deepEqual(empty.pages, []);
+    assert.equal(empty.pdfBase64, null);
+    const activity = (cls, name, termId) => ({
+      classId: cls._id, activity: name, day: 'Wednesday', startTime: '08:00', endTime: '09:00', termId
+    });
+    await create(f, activity(f.early, 'Library', 'weekly'));
+    const active = await create(f, activity(f.sevenA, 'Assembly', f.active._id));
+    await create(f, activity(f.sevenA, 'Clubs', f.other._id));
+    await create(foreign, activity(foreign.early, 'Foreign activity', 'weekly'));
+    const teacher = await get(f.second, '?school=' + foreign.school);
+    assert.equal(teacher.classCount, 9);
+    assert.equal(teacher.termLabel, 'Term 1 · 2026-2027');
+    assert.equal(Buffer.from(teacher.pdfBase64, 'base64').subarray(0, 5).toString(), '%PDF-');
+    const current = vector(teacher);
+    assert.match(current, /PREVIEW SCHOOL/);
+    assert.match(current, /ASSEMBLY/);
+    assert.match(current, /LIBRARY/);
+    assert.match(current, /BASIC 7A/);
+    assert.match(current, /Basic 7B/);
+    assert.doesNotMatch(current, /FOREIGN|OTHER SCHOOL|CLUBS|@test.invalid/);
+    assert.equal(current, vector(await get(f.admin, '?termId=' + f.active._id)));
+    const otherTerm = vector(await get(f.admin, '?termId=' + f.other._id));
+    assert.match(otherTerm, /CLUBS/);
+    assert.match(otherTerm, /LIBRARY/);
+    assert.doesNotMatch(otherTerm, /ASSEMBLY/);
+    const recurring = vector(await get(f.admin, '?termId=weekly'));
+    assert.match(recurring, /LIBRARY/);
+    assert.doesNotMatch(recurring, /CLUBS|ASSEMBLY/);
+    await edit(f, active.timetable, { activity: 'Worship' });
+    assert.match(vector(await get(f.first)), /WORSHIP/);
+    assert.equal(await Timetable.countDocuments({ school: f.school }), 3);
+    await School.updateOne({ _id: f.school }, { $set: { lockedFeatures: ['teacher_timetable_card'] } });
+    await get(f.first, '', 403);
+    await get(f.admin);
+  });
+
   await t.test('legacy schedule and teacher workflow survive a mode change, scoped to one school', async () => {
     await call(null, 'GET', '/options', undefined, 401);
     await call(a.first, 'PATCH', '/settings', { basic46Mode: 'subject' }, 403);

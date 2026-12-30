@@ -11,6 +11,8 @@ const {
   activityOptions, activityName, lessonActivity, clock, period, checkClashes, sortLessons
 } = require('../services/timetable');
 
+const { timetableDocument } = require('../services/timetableDocument');
+
 const classFields = 'name stream displayName subjects classTeacher coClassTeacher teachers';
 const teacherFields = 'user assignedClasses subjects timetableSubjects';
 
@@ -239,6 +241,25 @@ exports.getFilteredTimetable = handler(async (req, res) => {
   }
   const term = await resolveTerm(school, termId);
   res.json({ success: true, results: await listLessons(school, term, filter) });
+});
+
+// Whole-school print view, independent of the personal/class editor filter.
+// No teacher contact details, student lists or editable records leave this route.
+exports.getTimetablePreview = handler(async (req, res) => {
+  const { school, role } = req.user;
+  if (role === 'teacher' && req.school.lockedFeatures?.includes('teacher_timetable_card')) {
+    fail(403, 'Timetables are disabled for teachers at this school.');
+  }
+  const [term, classes] = await Promise.all([
+    timetableTerm(school, req.query.termId),
+    Class.find({ school }).select('name stream displayName').lean()
+  ]);
+  const entries = await Timetable.find({
+    school, term: term ? { $in: [term._id, null] } : null,
+    class: { $in: classes.map(cls => cls._id) }
+  }).select('class day startTime endTime subject activity -_id').lean();
+  const preview = await timetableDocument({ schoolName: req.school.name, term, classes, entries });
+  res.set('Cache-Control', 'private, no-store').json({ success: true, ...preview });
 });
 
 exports.getTeacherTimetable = handler(async (req, res) => {

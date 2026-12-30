@@ -152,6 +152,7 @@ function sortLessons(entries) {
 }
 
 module.exports = {
+  days, minutes,
   sameId, isId, fail, className, teachingMode, teachesInClass, assignedSubjects, validSubjectSelections,
   activityOptions, activityName, lessonActivity, lessonSubject, clock, period, checkClashes, sortLessons
 };

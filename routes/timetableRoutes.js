@@ -6,6 +6,7 @@ const {
   addTimetableActivity,
   setTeachingMode,
   createTimetableEntry,
+  getTimetablePreview,
   getFilteredTimetable,
   getTeacherTimetable,
   getStudentTimetable,
@@ -17,6 +18,7 @@ const {
 
 } = require('../controllers/timetableController');
 
+router.get('/preview', protect, restrictTo('admin', 'teacher'), getTimetablePreview);
 router.get('/options', protect, restrictTo('admin'), getTimetableOptions);
 router.patch('/settings', protect, restrictTo('admin'), setTeachingMode);
 router.post('/activities', protect, restrictTo('admin', 'teacher'), addTimetableActivity);
