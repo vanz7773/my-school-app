@@ -163,10 +163,9 @@ exports.alertOwingSchool = async (req, res) => {
 exports.creditSmsBalance = async (req, res) => {
     try {
         const { id } = req.params;
-        const { amount } = req.body;
-
-        if (!amount || isNaN(amount) || amount <= 0) {
-            return sendError(res, 400, "Invalid amount. Must be a positive number.");
+        const { targetBalance } = req.body;
+        if (!Number.isSafeInteger(targetBalance) || targetBalance < 1) {
+            return sendError(res, 400, "Enter a positive whole number for the target SMS balance.");
         }
 
         const school = await School.findById(id);
@@ -174,25 +173,26 @@ exports.creditSmsBalance = async (req, res) => {
             return sendError(res, 404, "School not found");
         }
 
-        // Find or create SMS settings
-        let settings = await SchoolSmsSettings.findOne({ school: id });
-        if (!settings) {
-            settings = new SchoolSmsSettings({
-                school: id,
-                smsEnabled: false,
-                smsBalance: 0,
+        const previous = await SchoolSmsSettings.findOneAndUpdate(
+            { school: id },
+            { $max: { smsBalance: targetBalance }, $setOnInsert: {
                 senderId: process.env.ARKESEL_SENDER_ID || 'SCHOOL'
+            } },
+            { upsert: true, new: false, setDefaultsOnInsert: true }
+        );
+        const previousBalance = previous?.smsBalance ?? 0;
+        if (previousBalance >= targetBalance) {
+            return res.json({
+                success: true,
+                message: `No top-up needed. ${school.name} already has ${previousBalance} SMS units.`,
+                newBalance: previousBalance
             });
         }
 
-        settings.smsBalance += Number(amount);
-        await settings.save();
-
-        // 🎉 Notify the school admins about the new SMS credits
         try {
             const notification = await Notification.create({
                 title: "SMS Balance Credited",
-                message: `Your school's SMS balance has been credited with ${amount} units. New balance: ${settings.smsBalance}.`,
+                message: `Your school's SMS allowance has been topped up to ${targetBalance} units.`,
                 type: "general",
                 audience: "admin",
                 school: id,
@@ -206,8 +206,8 @@ exports.creditSmsBalance = async (req, res) => {
 
         return res.json({
             success: true,
-            message: `Successfully credited ${amount} SMS units to ${school.name}`,
-            newBalance: settings.smsBalance
+            message: `${school.name}'s SMS allowance has been topped up to ${targetBalance} units.`,
+            newBalance: targetBalance
         });
     } catch (err) {
         console.error("Error in creditSmsBalance:", err);
