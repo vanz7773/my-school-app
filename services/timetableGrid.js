@@ -16,7 +16,9 @@ const sameActivity = (a, b) => a?.activity && b.activity && a.label === b.label 
 // Adjacent boundaries allow different bells in the same school. A long lesson
 // spans every interval it covers, even when another class changes subject.
 function buildGrid(classes, entries) {
-  const ordered = classes.map(cls => ({ id: String(cls._id), label: clean(className(cls)) }))
+  const scheduled = new Set(entries.filter(entry => days.includes(entry.day)).map(entry => String(entry.class)));
+  const ordered = classes.filter(cls => scheduled.has(String(cls._id)))
+    .map(cls => ({ id: String(cls._id), label: clean(className(cls)) }))
     .sort((a, b) => classOrder(a.label) - classOrder(b.label) ||
       a.label.localeCompare(b.label, 'en', { numeric: true, sensitivity: 'base' }));
   const rows = days.flatMap(day => ordered.map(cls => ({ day, ...cls, lessons: [] })));
@@ -108,7 +110,7 @@ function pageCells(rows, columns) {
   return cells;
 }
 
-// Keep all five weekdays together. Split large schools into balanced groups
+// Keep all five weekdays together. Split large timetables into balanced groups
 // of real classes and repeat day, class and clock headings on each sheet.
 function timetablePages(grid) {
   const { classCount, columns, rows } = grid;
@@ -120,7 +122,8 @@ function timetablePages(grid) {
     const group = rows.filter((row, r) => r % classCount >= i && r % classCount < i + classStep);
     for (let j = 0; j < columns.length; j += timeStep) {
       const times = columns.slice(j, j + timeStep);
-      pages.push({ rows: group, columns: times, cells: pageCells(group, times) });
+      const cells = pageCells(group, times);
+      if (cells.some(cell => cell.label)) pages.push({ rows: group, columns: times, cells });
     }
   }
   return pages;

@@ -23,18 +23,19 @@ function assertComplete(sheet) {
   assert.ok(matrix.every(row => row.length === sheet.columns.length && row.every(n => n === 1)));
 }
 
-test('real class names repeat Monday to Friday, without synthetic streams or lessons in gaps', () => {
+test('only scheduled class names repeat Monday to Friday, without empty streams or lessons in gaps', () => {
   const grid = buildGrid(classes, [
     lesson('5', 'Wednesday', '7:00 am', '7:40 a.m.', 'English'),
     lesson('a', 'Tuesday', '13:10', '13:40', 'Mathematics'),
     lesson('missing', 'Monday', '08:00', '12:00', 'Unregistered')
   ]);
-  assert.deepEqual(grid.rows.map(r => r.day), days.flatMap(day => [day, day, day]));
-  assert.deepEqual(grid.rows.slice(0, 3).map(c => c.label), ['Basic 5', 'Basic 7A', 'Basic 7B']);
+  assert.equal(grid.classCount, 2);
+  assert.deepEqual(grid.rows.map(r => r.day), days.flatMap(day => [day, day]));
+  assert.deepEqual(grid.rows.slice(0, 2).map(c => c.label), ['Basic 5', 'Basic 7A']);
   assert.deepEqual(grid.columns.map(c => [c.start, c.end]), [[420, 460], [790, 820]]);
   const [page] = timetablePages(grid);
   assertComplete(page);
-  assert.deepEqual(page.cells.filter(c => c.label).map(c => [c.r, c.c, c.label]), [[4, 1, 'Mathematics'], [6, 0, 'English']]);
+  assert.deepEqual(page.cells.filter(c => c.label).map(c => [c.r, c.c, c.label]), [[3, 1, 'Mathematics'], [4, 0, 'English']]);
 });
 
 test('two uniform breaks span the whole week, while shared activities only span matching class rows on that day', () => {
@@ -74,7 +75,8 @@ test('large timetables repeat headers and preserve a lesson spanning a page boun
   const many = Array.from({ length: 18 }, (_, i) => ({ _id: String(i), name: 'Room ' + (i + 1) }));
   const clock = i => (7 + Math.floor(i / 2)) + (i % 2 ? ':30' : ':00');
   const entries = Array.from({ length: 16 }, (_, i) => lesson('0', 'Friday', clock(i), clock(i + 1), 'Period ' + i));
-  entries.push(lesson('1', 'Monday', '10:30', '11:30', 'Reading'), lesson('17', 'Monday', '14:30', '15:00', 'French'));
+  for (const cls of many.slice(1)) entries.push(lesson(cls._id, 'Monday', '10:30', '11:30', 'Reading'));
+  entries.push(lesson('17', 'Monday', '14:30', '15:00', 'French'));
   const pages = timetablePages(buildGrid(many, entries));
   assert.equal(pages.length, 4);
   for (const page of pages) {
@@ -97,11 +99,14 @@ test('invalid legacy times and overlaps identify the class and day instead of hi
 test('the preview is a matching, printable A3 landscape PDF with inert labels and an honest empty state', async () => {
   const input = { schoolName: 'A & B', term: { term: 'Term 1', academicYear: '2026-2027' }, classes, entries: [] };
   const empty = await timetableDocument(input);
+  assert.equal(empty.classCount, 0);
   assert.deepEqual(empty.pages, []);
   assert.equal(empty.pdfBase64, null);
   input.entries.push(lesson('a', 'Tuesday', '12:10', '13:00', 'Arts <script> & Crafts'));
   const result = await timetableDocument(input);
+  assert.equal(result.classCount, 1);
   const preview = Buffer.from(result.pages[0], 'base64').toString();
+  assert.doesNotMatch(preview, /Basic 5|Basic 7B/);
   assert.match(preview, /A &amp; B/);
   assert.match(preview, /12:10 pm/);
   assert.match(preview, /1:00 pm/);

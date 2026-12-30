@@ -12,14 +12,15 @@ const time = m => (Math.floor(m / 60) % 12 || 12) + ':' + String(m % 60).padStar
 
 // Use the same coordinates and measured text for the PDF and the zoomable
 // preview. A phone can display these vector pages without an external viewer.
-function drawPage(doc, sheet, title, termLabel, pageNumber, pageCount) {
+function drawPage(doc, sheet, title, subtitle, pageNumber, pageCount) {
   doc.addPage();
   const { width, height } = doc.page;
   const { columns, rows, cells } = sheet;
   const margin = 26, tableWidth = width - margin * 2;
   const top = 66, header = 46, y = top + header;
-  const rowHeight = Math.min(68, (height - y - 36) / rows.length);
+  const rowHeight = (height - y - 36) / rows.length;
   const perDay = rows.length / days.length;
+  const single = perDay === 1;
   const dayWidth = 82, classWidth = 84, left = margin + dayWidth + classWidth;
   const weights = columns.map(col => col.breakOnly ? 0.67 : 1);
   const unit = (width - margin - left) / weights.reduce((a, b) => a + b, 0);
@@ -67,7 +68,7 @@ function drawPage(doc, sheet, title, termLabel, pageNumber, pageCount) {
   }
 
   text(title.toUpperCase(), width / 2, 30, tableWidth, 22, 18, true);
-  text('WEEKLY TIMETABLE     /     ' + termLabel.toUpperCase(), width / 2, 50, tableWidth, 14, 11, true, navy);
+  text(subtitle.toUpperCase(), width / 2, 50, tableWidth, 14, 11, true, navy);
   const clockH = 28;
   box(margin, top, dayWidth, clockH, '#e5edf5');
   box(margin + dayWidth, top, classWidth, clockH, '#e5edf5');
@@ -91,10 +92,10 @@ function drawPage(doc, sheet, title, termLabel, pageNumber, pageCount) {
     const rowY = y + i * rowHeight;
     if (i % perDay === 0) {
       box(margin, rowY, dayWidth, perDay * rowHeight, '#edf3f8');
-      text(day.toUpperCase(), margin + dayWidth / 2, rowY + perDay * rowHeight / 2, dayWidth - 6, perDay * rowHeight, 10, true, navy);
+      text(day.toUpperCase(), margin + dayWidth / 2, rowY + perDay * rowHeight / 2, dayWidth - 6, perDay * rowHeight, single ? 12 : 10, true, navy);
     }
     box(margin + dayWidth, rowY, classWidth, rowHeight, '#f7f9fb');
-    text(label, left - classWidth / 2, rowY + rowHeight / 2, classWidth - 6, rowHeight - 1, 9.6, true);
+    text(label, left - classWidth / 2, rowY + rowHeight / 2, classWidth - 6, rowHeight - 1, single ? 13 : 9.6, true);
   });
 
   // Draw the tall break cells after day rules so the rules stop at each break.
@@ -106,7 +107,7 @@ function drawPage(doc, sheet, title, termLabel, pageNumber, pageCount) {
       [...'BREAK'].forEach((letter, i) => text(letter, center, rowY + (i + 0.5) * h / 5, w - 6, h / 5, 16, true, navy));
     } else {
       const large = cell.activity && cell.height > 1;
-      text(cell.label, center, rowY + h / 2, w - 6, h - 1, large ? 12 : Math.min(11, rowHeight * 0.57),
+      text(cell.label, center, rowY + h / 2, w - 6, h - 1, single ? 14 : large ? 12 : Math.min(11, rowHeight * 0.57),
         cell.activity, cell.activity ? navy : ink);
     }
   }
@@ -126,14 +127,15 @@ function drawPage(doc, sheet, title, termLabel, pageNumber, pageCount) {
   return Buffer.from(svg.join('')).toString('base64');
 }
 
-async function timetableDocument({ schoolName, term, classes, entries }) {
+async function timetableDocument({ schoolName, term, classes, entries, scopeLabel = '' }) {
   const termLabel = term ? term.term + ' · ' + term.academicYear : 'Every term';
-  const result = { termLabel, classCount: classes.length, pages: [], pdfBase64: null };
-  if (!entries.length) return result;
-  const sheets = timetablePages(buildGrid(classes, entries));
+  const grid = buildGrid(classes, entries);
+  const result = { scopeLabel, termLabel, classCount: grid.classCount, pages: [], pdfBase64: null };
+  const sheets = timetablePages(grid);
   if (!sheets.length) return result;
+  const subtitle = [scopeLabel, 'Weekly timetable', termLabel].filter(Boolean).join('    /    ');
   const doc = new PDFDocument({ size: 'A3', layout: 'landscape', margin: 0, autoFirstPage: false,
-    info: { Title: schoolName + ' — Weekly timetable — ' + termLabel } });
+    info: { Title: schoolName + ' — ' + subtitle } });
   doc.registerFont('regular', regular).registerFont('bold', bold);
   const chunks = [];
   const complete = new Promise((resolve, reject) => {
@@ -141,7 +143,7 @@ async function timetableDocument({ schoolName, term, classes, entries }) {
     doc.on('end', resolve);
     doc.on('error', reject);
   });
-  result.pages = sheets.map((sheet, index) => drawPage(doc, sheet, schoolName, termLabel, index + 1, sheets.length));
+  result.pages = sheets.map((sheet, index) => drawPage(doc, sheet, schoolName, subtitle, index + 1, sheets.length));
   doc.end();
   await complete;
   result.pdfBase64 = Buffer.concat(chunks).toString('base64');

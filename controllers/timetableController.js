@@ -243,8 +243,52 @@ exports.getFilteredTimetable = handler(async (req, res) => {
   res.json({ success: true, results: await listLessons(school, term, filter) });
 });
 
-// Whole-school print view, independent of the personal/class editor filter.
-// No teacher contact details, student lists or editable records leave this route.
+// An explicit class anchors the sheet. From My lessons (or admin By teacher),
+// prefer the teacher's own class, then their subject-teaching arrangement.
+async function previewScope(req, classes) {
+  const { school, role } = req.user;
+  const { classId, teacherId } = req.query;
+  if (role === 'teacher' && teacherId !== undefined) fail(403, 'Use your own timetable.');
+  if (classId !== undefined && teacherId !== undefined) fail(400, 'Choose a class or a teacher.');
+  const subjectTaught = cls => teachingMode(cls, req.school) === 'subject';
+  let selected;
+  if (classId !== undefined) {
+    const id = recordId(classId);
+    selected = classes.find(cls => sameId(cls, id));
+    if (!selected) fail(404, 'Class not found for this school.');
+  }
+
+  let userId = role === 'teacher' ? req.user._id : null;
+  if (teacherId !== undefined) {
+    userId = await resolveTeacherUserId(recordId(teacherId), school);
+    if (!userId) fail(404, 'Teacher not found for this school.');
+  }
+  if (userId) {
+    const profile = await Teacher.findOne({ user: userId, school }).select('user assignedClasses').lean();
+    const editor = profile || { user: userId };
+    const shared = managesSubjectTimetables(classes, userId, req.school);
+    const visible = classes.filter(cls => classTimetableAccess(cls, req.school, editor, shared).visible);
+    if (selected && !visible.includes(selected)) fail(403, 'This class is not in your timetable.');
+    if (!selected) {
+      // A teacher can have both a standalone class and a shared subject group.
+      // Keep the standalone timetable as their default regardless of name casing.
+      const own = visible.filter(cls => sameId(cls.classTeacher, userId));
+      const co = visible.filter(cls => sameId(cls.coClassTeacher, userId));
+      selected = own.find(cls => !subjectTaught(cls)) || own[0]
+        || co.find(cls => !subjectTaught(cls)) || co[0] || visible.find(subjectTaught) || visible[0];
+    }
+  }
+  if (!selected) {
+    if (!userId) fail(400, 'Choose a class or teacher to preview a timetable.');
+    return { classes: [], scopeLabel: '' };
+  }
+  // The printed subject timetable covers the entire teaching group, including
+  // colleagues' lessons. This does not grant permission to edit other classes.
+  return subjectTaught(selected)
+    ? { classes: classes.filter(subjectTaught), scopeLabel: 'Subject teaching' }
+    : { classes: [selected], scopeLabel: className(selected) };
+}
+
 exports.getTimetablePreview = handler(async (req, res) => {
   const { school, role } = req.user;
   if (role === 'teacher' && req.school.lockedFeatures?.includes('teacher_timetable_card')) {
@@ -252,13 +296,15 @@ exports.getTimetablePreview = handler(async (req, res) => {
   }
   const [term, classes] = await Promise.all([
     timetableTerm(school, req.query.termId),
-    Class.find({ school }).select('name stream displayName').lean()
+    Class.find({ school }).select('name stream displayName classTeacher coClassTeacher teachers')
+      .sort({ name: 1, stream: 1 }).lean()
   ]);
+  const scope = await previewScope(req, classes);
   const entries = await Timetable.find({
     school, term: term ? { $in: [term._id, null] } : null,
-    class: { $in: classes.map(cls => cls._id) }
+    class: { $in: scope.classes.map(cls => cls._id) }
   }).select('class day startTime endTime subject activity -_id').lean();
-  const preview = await timetableDocument({ schoolName: req.school.name, term, classes, entries });
+  const preview = await timetableDocument({ schoolName: req.school.name, term, ...scope, entries });
   res.set('Cache-Control', 'private, no-store').json({ success: true, ...preview });
 });
 
