@@ -84,8 +84,14 @@ function drawPage(doc, sheet, title, subtitle, pageNumber, pageCount) {
     box(x[i], top + clockH, w, header - clockH, '#f1f5f9');
     text(time(col.start), center, top + 8, w - 4, 12, 9.4, true);
     text(time(col.end), center, top + 20, w - 4, 12, 9.4, true);
-    const period = col.period ? 'P' + col.period + '  ·  ' : '';
-    text(period + (col.end - col.start) + ' min', center, y - 9, w - 5, 15, 8.5, true, navy);
+    const duration = (col.end - col.start) + ' min';
+    if (col.weeklyBreak && col.breakLabel && col.breakLabel !== 'BREAK') {
+      text(col.breakLabel, center, y - 13, w - 5, 8, 7.5, true, navy);
+      text(duration, center, y - 5, w - 5, 8, 7.5, true, navy);
+    } else {
+      const period = col.period ? 'P' + col.period + '  ·  ' : '';
+      text(period + duration, center, y - 9, w - 5, 15, 8.5, true, navy);
+    }
   });
 
   rows.forEach(({ day, label }, i) => {
@@ -102,10 +108,13 @@ function drawPage(doc, sheet, title, subtitle, pageNumber, pageCount) {
   function drawCell(cell) {
     const w = x[cell.c + cell.width] - x[cell.c], h = cell.height * rowHeight;
     const center = x[cell.c] + w / 2, rowY = y + cell.r * rowHeight;
-    box(x[cell.c], rowY, w, h, cell.rest ? '#e9f0f6' : cell.activity ? '#f0f7f6' : '#ffffff');
-    if (cell.weekly && /^break$/i.test(cell.label)) {
-      [...'BREAK'].forEach((letter, i) => text(letter, center, rowY + (i + 0.5) * h / 5, w - 6, h / 5, 16, true, navy));
+    if (cell.weekly) {
+      box(x[cell.c], rowY, w, h, '#dce9f5', 0.85);
+      const letters = [...cell.label];
+      const step = h / letters.length;
+      letters.forEach((letter, i) => text(letter, center, rowY + (i + 0.5) * step, w - 6, step, 19, true, navy));
     } else {
+      box(x[cell.c], rowY, w, h, cell.rest ? '#e9f0f6' : cell.activity ? '#f0f7f6' : '#ffffff');
       const large = cell.activity && cell.height > 1;
       text(cell.label, center, rowY + h / 2, w - 6, h - 1, single ? 14 : large ? 12 : Math.min(11, rowHeight * 0.57),
         cell.activity, cell.activity ? navy : ink);

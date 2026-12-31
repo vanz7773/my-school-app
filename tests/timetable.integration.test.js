@@ -185,6 +185,18 @@ test('school timetables on a disposable local replica set', { skip: !uri, timeou
     await edit(f, active.timetable, { activity: 'Worship' });
     assert.match(vector(await get(f.first, subject)), /WORSHIP/);
     assert.equal(await Timetable.countDocuments({ school: f.school }), 10);
+
+    // A class teacher can leave the break times empty. Both previews must
+    // render the same columns without creating extra timetable entries.
+    await create(f, lesson(f.early, english, f.first, 'Tuesday', '09:00', '10:00'));
+    await create(f, lesson(f.early, maths, f.first, 'Tuesday', '10:30', '13:00'));
+    await create(f, lesson(f.early, english, f.first, 'Tuesday', '13:30', '14:20'));
+    const before = await classView(f, f.early);
+    const withGaps = vector(await get(f.first, basic3));
+    assert.equal([...withGaps.matchAll(/>([BREAK])<\/text>/g)].map(m => m[1]).join(''), 'BREAKBREAK');
+    assert.equal(withGaps, vector(await get(f.admin, basic3)));
+    assert.deepEqual((await classView(f, f.early)).results, before.results);
+
     await School.updateOne({ _id: f.school }, { $set: { lockedFeatures: ['teacher_timetable_card'] } });
     await get(f.first, subject, 403);
     await get(f.admin, basic3);

@@ -56,6 +56,76 @@ test('two uniform breaks span the whole week, while shared activities only span 
   assert.equal(page.cells.filter(c => c.label === 'Science').length, 15);
 });
 
+test('two gaps between lessons produce full-height BREAK columns in the grid, preview and PDF', async () => {
+  for (const group of [[{ _id: '3', name: 'Basic 3' }], classes]) {
+    const entries = group.flatMap(({ _id }) => [
+      lesson(_id, 'Monday', '09:10', '10:00', 'English'),
+      lesson(_id, 'Monday', '10:30', '11:20', 'Science'),
+      lesson(_id, 'Monday', '11:20', '13:00', 'Mathematics'),
+      lesson(_id, 'Monday', '13:30', '14:20', 'Art')
+    ]);
+    const [sheet] = timetablePages(buildGrid(group, entries));
+    assertComplete(sheet);
+    assert.deepEqual(sheet.columns.map(c => c.period), [1, null, 2, 3, null, 4]);
+    assert.deepEqual(sheet.cells.filter(c => c.weekly).map(c => [c.r, c.c, c.height, c.start, c.end]), [
+      [0, 1, group.length * 5, 600, 630], [0, 4, group.length * 5, 780, 810]
+    ]);
+    const result = await timetableDocument({ schoolName: 'Example', classes: group, entries });
+    const svg = Buffer.from(result.pages[0], 'base64').toString();
+    const letters = [...svg.matchAll(/<text x="([^"]+)" y="([^"]+)"[^>]*>([BREAK])<\/text>/g)];
+    assert.equal(letters.map(match => match[3]).join(''), 'BREAKBREAK');
+    assert.equal(new Set(letters.map(match => match[1])).size, 2);
+    for (const block of [letters.slice(0, 5), letters.slice(5)]) {
+      assert.equal(new Set(block.map(match => match[1])).size, 1);
+      assert.ok(block.every((match, i) => !i || Number(match[2]) > Number(block[i - 1][2])));
+    }
+    assert.equal((await PDFDocument.load(Buffer.from(result.pdfBase64, 'base64'))).getPageCount(), 1);
+    assert.ok(entries.every(item => !item.activity));
+  }
+});
+
+test('a free period in one class cannot cover teaching or activities in another class or day', () => {
+  const first = lesson('a', 'Monday', '09:10', '10:00', 'English');
+  const next = lesson('a', 'Monday', '10:30', '11:20', 'Science');
+  for (const conflict of [
+    lesson('b', 'Monday', '10:00', '10:30', 'Reading'),
+    activity('a', 'Tuesday', '10:05', '10:20', 'WORSHIP'),
+    lesson('b', 'Friday', '09:40', '11:00', 'Mathematics')
+  ]) {
+    const [sheet] = timetablePages(buildGrid(classes, [first, next, conflict]));
+    assertComplete(sheet);
+    assert.ok(!sheet.cells.some(c => c.weekly));
+    assert.ok(sheet.cells.some(c => c.label === conflict.subject));
+  }
+});
+
+test('prefer recurring gaps over unfinished periods and count a named break only once', () => {
+  const entries = days.flatMap(day => [
+    lesson('a', day, '09:00', '10:00', 'English'),
+    lesson('a', day, '10:30', '11:00', 'Science'),
+    lesson('a', day, '11:00', '13:00', 'French'),
+    lesson('a', day, '13:30', '14:20', 'Art')
+  ]);
+  entries.push(lesson('a', 'Monday', '07:00', '07:40', 'Music'));
+  for (const explicit of [[], [activity('a', 'Friday', '10:00', '10:30', 'FIRST BREAK')]]) {
+    const [sheet] = timetablePages(buildGrid(classes, [...entries, ...explicit]));
+    assertComplete(sheet);
+    assert.deepEqual(sheet.cells.filter(c => c.weekly).map(c => c.start), [600, 780]);
+  }
+});
+
+test('one-off breaks keep their own day and the time between them is not another break', () => {
+  const [sheet] = timetablePages(buildGrid(classes, [
+    activity('a', 'Friday', '10:00', '10:30', 'First Break'),
+    activity('a', 'Friday', '13:00', '13:30', 'Second Break')
+  ]));
+  assertComplete(sheet);
+  assert.equal(sheet.columns.length, 2);
+  assert.deepEqual(sheet.cells.filter(c => c.label).map(c => [c.r, c.height, c.label]), [
+    [4, 1, 'First Break'], [4, 1, 'Second Break']
+  ]);
+});
+
 test('staggered times and partial breaks respect missing days, short periods and double lessons', () => {
   const page = timetablePages(buildGrid(classes, [
     lesson('5', 'Monday', '07:00', '08:20', 'Mathematics'),
