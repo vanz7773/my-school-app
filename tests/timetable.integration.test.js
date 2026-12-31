@@ -826,6 +826,48 @@ test('school timetables on a disposable local replica set', { skip: !uri, timeou
     assert.equal((await classView(f, f.sevenA)).results.length, 5);
   });
 
+  await t.test('reserved breaks block exact, partial and enclosing lessons, including edits to the break itself', async () => {
+    const f = await fixture('Reserved lessons');
+    await mode(f, 'class');
+    const slot = { classId: f.five._id, day: 'Monday', startTime: '09:30', endTime: '10:00' };
+    await create(f, { ...slot, activity: 'FIRST BREAK', termId: 'weekly' });
+    const friday = (await classView(f, f.five)).results.find(row => row.day === 'Friday');
+    const period = (start, end) => lesson(f.five, maths, null, 'Friday', start, end);
+    for (const [start, end] of [['09:30', '10:00'], ['09:00', '09:31'], ['09:59', '10:25'],
+      ['09:31', '09:59'], ['09:00', '10:30']]) {
+      const response = await call(f.first, 'POST', '/class-teacher', period(start, end), 409);
+      assert.match(response.message, /FIRST BREAK.*Basic 5.*Friday.*9:30.*10:00.*reserved/);
+    }
+    const before = await create(f, period('09:00', '09:30'));
+    await create(f, period('10:00', '10:45'));
+    await edit(f, before.timetable, { endTime: '09:35' }, 409);
+    await edit(f, friday, { activity: null, subjectId: maths._id }, 409);
+    await call(f.first, 'PUT', '/' + friday._id, {
+      activity: null, subjectId: english._id, startTime: '09:35', endTime: '09:55'
+    }, 409);
+    const unchanged = (await classView(f, f.five)).results.filter(row => row.day === 'Friday');
+    assert.deepEqual(names(unchanged), ['MATHEMATICS', 'FIRST BREAK', 'MATHEMATICS']);
+    assert.equal(unchanged[0].endTime, '09:30');
+    assert.equal(unchanged[1]._id, friday._id);
+    await edit(f, friday, { endTime: '09:55' });
+    await create(f, period('09:55', '10:00'));
+  });
+
+  await t.test('an older unfilled Monday reserves Friday only for its class and term until an exception is made', async () => {
+    const f = await fixture('Unfilled Monday');
+    await Timetable.collection.insertOne({ school: f.school, class: f.sevenA._id, term: f.active._id,
+      day: 'Monday', startTime: '12:30 pm', endTime: '1:30 pm', subject: 'LUNCH BREAK' });
+    const friday = lesson(f.sevenA, english, f.first, 'Friday', '13:00', '14:00');
+    const blocked = await create(f, friday, 409);
+    assert.match(blocked.message, /LUNCH BREAK.*Friday.*12:30.*1:30/);
+    await create(f, { ...friday, termId: f.other._id });
+    await create(f, { ...friday, classId: f.sevenB._id, teacherId: f.second._id });
+    const filled = await call(f.first, 'POST', '/breaks/complete', { classId: f.sevenA._id });
+    const exception = filled.timetable.find(row => row.day === 'Friday');
+    await call(f.first, 'DELETE', '/' + exception._id);
+    await create(f, friday);
+  });
+
   await t.test('a competing Friday lesson and Monday break save either the whole week or just the lesson', async () => {
     const f = await fixture('Concurrent break');
     const requests = await Promise.all([

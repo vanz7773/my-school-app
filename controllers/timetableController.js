@@ -9,7 +9,7 @@ const School = require('../models/School');
 const {
   sameId, isId, fail, className, teachingMode, teachesInClass, assignedSubjects, lessonSubject,
   activityOptions, activityName, lessonActivity, clock, period, checkClashes, sortLessons,
-  days, isBreak, needsBreakWeek, planBreakWeek
+  days, isBreak, isBreakEntry, needsBreakWeek, planBreakWeek
 } = require('../services/timetable');
 
 const { timetableDocument } = require('../services/timetableDocument');
@@ -537,13 +537,19 @@ async function saveLesson(req, res) {
     // A new Monday break reserves the week in this one class. An edit
     // still affects only the selected record, including weekday exceptions.
     const breakWeek = !entry && lesson.day === days[0] && isBreak(activity);
-    const resources = [{ class: cls._id }];
-    if (teacher) resources.push({ teacher });
+    const resources = [{ class: cls._id, day: breakWeek ? { $in: days } : lesson.day }];
+    if (teacher) resources.push({ teacher, day: lesson.day });
+    if (!activity && lesson.day !== days[0]) {
+      // Include Monday reservations even before the class timetable is opened.
+      resources.push({ class: cls._id, day: days[0], teacher: null, subjectId: null, breakWeekFilled: { $ne: true } });
+    }
+    // Turning a break into a lesson must check the original reserved time too.
+    const replacingBreak = entry && !activity && isBreakEntry(entry);
     const candidates = await Timetable.find({
-      school, day: breakWeek ? { $in: days } : lesson.day, $or: resources,
-      ...(entry && { _id: { $ne: entry._id } }),
+      school, $or: resources,
+      ...(entry && !replacingBreak && { _id: { $ne: entry._id } }),
       ...(term && { term: { $in: [term, null] } })
-    }).select('class day startTime endTime subject activity term teacher subjectId')
+    }).select('class day startTime endTime subject activity term teacher subjectId breakWeekFilled')
       .populate({ path: 'class', match: { school }, select: 'name stream displayName' })
       .session(session).lean();
     let record;

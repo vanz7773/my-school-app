@@ -132,23 +132,33 @@ function checkClashes(lesson, candidates) {
   const start = minutes(lesson.startTime);
   const end = minutes(lesson.endTime);
   for (const other of candidates) {
+    // Older Monday breaks reserve the rest of the week while the saved
+    // weekday rows are being completed. A completed week allows exceptions.
+    if (other.day !== lesson.day && !needsBreakWeek(other)) continue;
     const otherStart = minutes(other.startTime);
     const otherEnd = minutes(other.endTime);
-    const where = other.subject + ' in ' + className(other.class) + ' on ' + other.day;
+    const where = other.subject + ' in ' + className(other.class) + ' on ' + lesson.day;
     if (otherStart === null || otherEnd === null || otherEnd <= otherStart) {
       fail(409, 'Correct the invalid times for ' + where + ' before scheduling.');
     }
     if (start < otherEnd && end > otherStart) {
+      const slot = where + ' from ' + describeTime(other.startTime) + ' to ' + describeTime(other.endTime);
+      if (!lesson.activity && sameId(lesson.class, other.class) && isBreakEntry(other)) {
+        fail(409, slot + ' is reserved. Choose a time outside the break.');
+      }
       const reason = sameId(lesson.class, other.class)
         ? 'This class already has ' : 'This teacher is already teaching ';
-      fail(409, reason + where + ' from ' + describeTime(other.startTime) + ' to ' + describeTime(other.endTime));
+      fail(409, reason + slot);
     }
   }
 }
 
+function isBreakEntry(entry) {
+  return isBreak(entry.activity || (!entry.subjectId && entry.subject));
+}
+
 function needsBreakWeek(entry) {
-  return entry.day === days[0] && !entry.breakWeekFilled && !entry.teacher && !entry.subjectId &&
-    isBreak(entry.activity || entry.subject);
+  return entry.day === days[0] && !entry.breakWeekFilled && !entry.teacher && !entry.subjectId && isBreakEntry(entry);
 }
 
 // The query already limits candidates to this class and the applicable
@@ -179,7 +189,7 @@ function sortLessons(entries) {
 }
 
 module.exports = {
-  days, minutes, isBreak, needsBreakWeek, planBreakWeek,
+  days, minutes, isBreak, isBreakEntry, needsBreakWeek, planBreakWeek,
   sameId, isId, fail, className, teachingMode, teachesInClass, assignedSubjects, validSubjectSelections,
   activityOptions, activityName, lessonActivity, lessonSubject, clock, period, checkClashes, sortLessons
 };
