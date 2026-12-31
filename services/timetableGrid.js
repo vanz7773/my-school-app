@@ -52,17 +52,25 @@ function buildGrid(classes, entries) {
       previous = lesson;
       if (index.get(lesson.end) - index.get(lesson.start) > 1) staggered = true;
       for (let i = index.get(lesson.start); i < index.get(lesson.end); i++) {
-        slots[i].count++;
-        if (lesson.rest) slots[i].breaks++;
+        const slot = slots[i];
+        slot.count++;
+        if (lesson.rest) slot.breaks++;
+        // A saved break can span blank rows, but never a lesson, a different
+        // activity or a break with different start/end times.
+        if (slot.count === 1 && lesson.rest && lesson.start === slot.start && lesson.end === slot.end) {
+          slot.sharedBreak = lesson;
+        } else if (slot.sharedBreak && !sameActivity(slot.sharedBreak, lesson)) {
+          slot.sharedBreak = null;
+        }
       }
     }
   }
   let period = 0;
-  const columns = slots.filter(slot => slot.count).map(({ start, end, count, breaks }) => {
+  const columns = slots.filter(slot => slot.count).map(({ start, end, count, breaks, sharedBreak }) => {
     const breakOnly = breaks === count;
     // A staggered bell boundary is not a new school-wide period.
     const number = staggered || breakOnly ? null : ++period;
-    return { start, end, breakOnly, period: number };
+    return { start, end, breakOnly, sharedBreak, period: number };
   });
   return { rows, columns, classCount: ordered.length };
 }
@@ -103,12 +111,19 @@ function pageCells(rows, columns) {
     blanksTo(columns.length);
     above = current;
   });
-  // Only merge across days when every class on both days has the same
-  // saved break. A missing day, different time or different label stops it.
+  // Don't create a new sheet just to repeat another class group's break.
+  if (!cells.some(cell => cell.label)) return [];
   const perDay = rows.length / days.length;
   const breaks = new Map();
   const merged = [];
   for (const cell of cells) {
+    const sharedBreak = columns[cell.c].sharedBreak;
+    if (sharedBreak) {
+      // Render the whole column once, even if the first row is blank.
+      if (cell.r === 0) merged.push({ ...sharedBreak, r: 0, c: cell.c, width: 1, height: rows.length, weekly: true });
+      continue;
+    }
+    // Where times differ, merge only contiguous days with matching breaks.
     if (cell.rest && cell.height === perDay) {
       const previous = breaks.get(cell.c);
       if (sameActivity(previous, cell) && previous.r + previous.height === cell.r) {
@@ -140,7 +155,7 @@ function timetablePages(grid) {
     for (let j = 0; j < columns.length; j += timeStep) {
       const times = columns.slice(j, j + timeStep);
       const cells = pageCells(group, times);
-      if (cells.some(cell => cell.label)) pages.push({ rows: group, columns: times, cells });
+      if (cells.length) pages.push({ rows: group, columns: times, cells });
     }
   }
   return pages;
