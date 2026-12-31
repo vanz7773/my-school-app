@@ -8,7 +8,8 @@ const Term = require('../models/term');
 const School = require('../models/School');
 const {
   sameId, isId, fail, className, teachingMode, teachesInClass, assignedSubjects, lessonSubject,
-  activityOptions, activityName, lessonActivity, clock, period, checkClashes, sortLessons
+  activityOptions, activityName, lessonActivity, clock, period, checkClashes, sortLessons,
+  days, isBreak, planBreakWeek
 } = require('../services/timetable');
 
 const { timetableDocument } = require('../services/timetableDocument');
@@ -479,27 +480,40 @@ async function saveLesson(req, res) {
 
     // Recurring entries apply in every term. A recurring write must therefore
     // check even terms outside the current calendar window.
+    // A new Monday break reserves the week in this one class. An edit
+    // still affects only the selected record, including weekday exceptions.
+    const breakWeek = !entry && lesson.day === days[0] && isBreak(activity);
     const resources = [{ class: cls._id }];
     if (teacher) resources.push({ teacher });
     const candidates = await Timetable.find({
-      school, day: lesson.day, $or: resources,
+      school, day: breakWeek ? { $in: days } : lesson.day, $or: resources,
       ...(entry && { _id: { $ne: entry._id } }),
       ...(term && { term: { $in: [term, null] } })
-    }).select('class day startTime endTime subject')
+    }).select('class day startTime endTime subject activity term teacher subjectId')
       .populate({ path: 'class', match: { school }, select: 'name stream displayName' })
       .session(session).lean();
-    checkClashes(lesson, candidates);
+    let record;
+    if (breakWeek) {
+      const { missing, mondayId } = planBreakWeek(lesson, candidates);
+      const inserted = missing.length ? await Timetable.insertMany(missing, { session }) : [];
+      record = mondayId ? await loadEntry(String(mondayId), school, session) : inserted[0];
+    } else {
+      checkClashes(lesson, candidates);
+      record = entry || new Timetable();
+      record.set(lesson);
+      await record.save({ session });
+    }
     if (activity) await rememberActivity(settings, activity, session);
-    const record = entry || new Timetable();
-    record.set(lesson);
-    await record.save({ session });
     await record.populate({ path: 'class', select: 'name stream displayName', match: { school } });
     await record.populate({ path: 'teacher', select: 'name email', match: { school } });
-    return { ...record.toObject(), class: normalizeClass(record.class) };
+    return {
+      timetable: { ...record.toObject(), class: normalizeClass(record.class) },
+      ...(breakWeek && { scheduledDays: days })
+    };
   });
 
   res.status(id ? 200 : 201).json({
-    success: true, message: id ? 'Timetable entry updated' : 'Timetable entry created', timetable: saved
+    success: true, message: id ? 'Timetable entry updated' : 'Timetable entry created', ...saved
   });
 }
 

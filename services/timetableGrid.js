@@ -1,4 +1,4 @@
-const { className, days, fail, minutes } = require('./timetable');
+const { className, days, fail, isBreak, minutes } = require('./timetable');
 const { getBasicLevel } = require('./reportSubjectOrder');
 
 const classOrder = label => {
@@ -9,7 +9,6 @@ const classOrder = label => {
 };
 
 const clean = text => String(text || '').replace(/\s+/g, ' ').trim();
-const isBreak = label => /\bbreak(?:time|\d+)?\b/i.test(label);
 const sameActivity = (a, b) => a?.activity && b.activity && a.start === b.start && a.end === b.end &&
   (a.label === b.label || (a.rest && b.rest && a.label.toUpperCase() === b.label.toUpperCase()));
 

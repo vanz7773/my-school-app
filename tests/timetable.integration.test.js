@@ -674,14 +674,23 @@ test('school timetables on a disposable local replica set', { skip: !uri, timeou
     assert.deepEqual((await own(f)).activities, defaults);
     const slot = { classId: f.five._id, day: 'Monday', startTime: '10:00', endTime: '10:20' };
     const add = (data, status = 201) => call(f.first, 'POST', '/class-teacher', { ...slot, ...data }, status);
-    const saved = (await add({ activity: 'break' })).timetable;
+    const response = await add({ activity: 'break' });
+    const saved = response.timetable;
+    const weekdays = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'];
+    assert.deepEqual(response.scheduledDays, weekdays);
+    const records = (await classView(f, f.five)).results;
+    assert.deepEqual(records.map(item => item.day), weekdays);
+    assert.ok(records.every(item => item.startTime === '10:00' && item.endTime === '10:20' &&
+      item.term === String(f.active._id) && item.activity === 'BREAK' && !item.teacher && !item.subjectId));
+    assert.equal(saved._id, records[0]._id);
     assert.equal(saved.activity, 'BREAK');
     assert.equal(saved.subject, 'BREAK');
     assert.equal(saved.teacher, null);
     assert.equal(saved.subjectId, undefined);
     assert.deepEqual((await own(f)).timetable, []);
-    assert.equal((await call(f.student, 'GET', '/my-class')).timetable[0].activity, 'BREAK');
-    assert.equal((await call(f.parent, 'GET', '/parent')).timetables[f.student.name][0].activity, 'BREAK');
+    assert.deepEqual((await call(f.student, 'GET', '/my-class')).timetable.map(row => row.day), weekdays);
+    assert.deepEqual((await call(f.parent, 'GET', '/parent')).timetables[f.student.name].map(row => row.day), weekdays);
+    await create(f, lesson(f.five, maths, null, 'Friday', '09:55', '10:01'), 409);
     const clash = await create(f, lesson(f.five, maths, null, 'Monday', '10:10', '10:50'), 409);
     assert.match(clash.message, /BREAK.*Basic 5.*Monday.*10:00.*10:20/);
     await add({ activity: 'BUSY SLOT' }, 409);
@@ -697,7 +706,71 @@ test('school timetables on a disposable local replica set', { skip: !uri, timeou
     assert.equal(moved.timetable.teacher, null);
     await call(f.first, 'PUT', path, { endTime: '10:21' }, 409);
     await call(f.first, 'DELETE', path);
-    assert.equal((await classView(f, f.five)).results.length, 1);
+    const remaining = (await classView(f, f.five)).results;
+    assert.equal(remaining.length, 5);
+    const otherDays = remaining.filter(row => row.activity === 'BREAK');
+    assert.deepEqual(otherDays.map(row => row.day), weekdays.slice(1));
+    assert.ok(otherDays.every(row => row.startTime === '10:00'));
+  });
+
+  await t.test('Monday breaks reuse matching days and fill only the selected stream and term', async () => {
+    const f = await fixture('Week of breaks');
+    const slot = { classId: f.sevenA._id, day: 'Monday', startTime: '09:30', endTime: '10:00', activity: 'BREAK' };
+    const existing = await create(f, { ...slot, day: 'Tuesday' });
+    assert.equal(existing.scheduledDays, undefined);
+    assert.equal((await classView(f, f.sevenA)).results.length, 1);
+    await create(f, { ...slot, day: 'Friday', termId: f.other._id, activity: 'LIBRARY' });
+    const [admin, teacher] = await Promise.all([
+      create(f, { ...slot, termId: f.active._id }),
+      call(f.second, 'POST', '/class-teacher', { ...slot, startTime: '9:30 am' }, 201)
+    ]);
+    assert.equal(admin.timetable._id, teacher.timetable._id);
+    assert.equal(admin.timetable.day, 'Monday');
+    const week = (await classView(f, f.sevenA)).results;
+    assert.deepEqual(week.map(item => item.day), ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday']);
+    assert.equal(week[1]._id, existing.timetable._id);
+    assert.equal((await classView(f, f.sevenB)).results.length, 0);
+    assert.equal(await Timetable.countDocuments({ school: f.school, term: f.other._id }), 1);
+    await call(f.second, 'DELETE', '/' + week[2]._id);
+    await create(f, slot);
+    const restored = (await classView(f, f.sevenA)).results;
+    assert.equal(restored.length, 5);
+    assert.deepEqual(restored.filter(row => row.day !== 'Wednesday').map(row => row._id),
+      week.filter(row => row.day !== 'Wednesday').map(row => row._id));
+    await create(f, { ...slot, activity: 'SECOND BREAK', startTime: '12:30', endTime: '12:50' });
+    assert.equal((await classView(f, f.sevenA)).results.length, 10);
+    await call(f.second, 'POST', '/class-teacher', { ...slot, classId: f.early._id }, 403);
+    await create(f, { ...slot, classId: a.sevenA._id }, 404);
+  });
+
+  await t.test('a later weekday clash aborts the whole break without replacing existing periods', async () => {
+    const f = await fixture('Break conflicts');
+    const slot = { classId: f.five._id, day: 'Monday', startTime: '09:30', endTime: '10:00', activity: 'BREAK' };
+    await create(f, { ...slot, day: 'Tuesday' });
+    await create(f, { ...slot, day: 'Thursday', activity: 'Worship', startTime: '09:55', endTime: '10:25', termId: 'weekly' });
+    const before = (await classView(f, f.five)).results;
+    const conflict = await call(f.first, 'POST', '/class-teacher', slot, 409);
+    assert.match(conflict.message, /WORSHIP.*Basic 5.*Thursday.*9:55/);
+    assert.deepEqual((await classView(f, f.five)).results, before);
+    await create(f, { ...slot, day: 'Friday', classId: f.sevenB._id, termId: f.other._id });
+    await create(f, { ...slot, classId: f.sevenB._id, termId: 'weekly' }, 409);
+    assert.equal((await classView(f, f.sevenB)).results.length, 0);
+    const weekly = { ...slot, classId: f.sevenA._id, termId: 'weekly' };
+    await create(f, weekly);
+    await create(f, { ...weekly, termId: f.active._id });
+    assert.equal(await Timetable.countDocuments({ school: f.school, class: f.sevenA._id }), 5);
+    assert.equal((await classView(f, f.sevenA)).results.length, 5);
+  });
+
+  await t.test('a competing Friday lesson and Monday break save either the whole week or just the lesson', async () => {
+    const f = await fixture('Concurrent break');
+    const requests = await Promise.all([
+      create(f, { classId: f.five._id, day: 'Monday', activity: 'BREAK', startTime: '10:00', endTime: '10:30' }, null),
+      create(f, lesson(f.five, english, f.first, 'Friday', '10:20', '11:00'), null)
+    ]);
+    assert.deepEqual(requests.map(r => r.status).sort(), [201, 409]);
+    const timetable = (await classView(f, f.five)).results;
+    assert.deepEqual(names(timetable), requests[0].status === 201 ? Array(5).fill('BREAK') : ['ENGLISH']);
   });
 
   await t.test('custom activities are reusable per school and switching to a lesson revalidates assignments', async () => {

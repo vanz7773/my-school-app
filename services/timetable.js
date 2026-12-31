@@ -2,6 +2,7 @@ const { getBasicLevel } = require('./reportSubjectOrder');
 
 const days = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'];
 const defaultActivities = ['BREAK', 'LIBRARY', 'WORSHIP', 'P.E', 'CLUB MEETING'];
+const isBreak = label => /\bbreak(?:time|\d+)?\b/i.test(label);
 const sameId = (a, b) => Boolean(a && b) && String(a._id || a) === String(b._id || b);
 const isId = value => typeof value === 'string' && /^[a-f\d]{24}$/i.test(value);
 function fail(status, message) {
@@ -145,6 +146,27 @@ function checkClashes(lesson, candidates) {
   }
 }
 
+// The query already limits candidates to this class and the applicable
+// terms. A recurring break covers a term, but a term-only entry cannot
+// satisfy a request to reserve the time in every term.
+function planBreakWeek(lesson, candidates) {
+  const missing = [];
+  let mondayId;
+  for (const day of days) {
+    const target = { ...lesson, day };
+    const periods = candidates.filter(item => item.day === day);
+    const existing = periods.find(item =>
+      (!item.term || sameId(item.term, lesson.term)) && !item.teacher && !item.subjectId &&
+      (item.activity || item.subject || '').trim().replace(/\s+/g, ' ').toUpperCase() === lesson.activity &&
+      clock(item.startTime) === lesson.startTime && clock(item.endTime) === lesson.endTime
+    );
+    checkClashes(target, periods.filter(item => item !== existing));
+    if (!existing) missing.push(target);
+    else if (day === lesson.day) mondayId = existing._id;
+  }
+  return { missing, mondayId };
+}
+
 function sortLessons(entries) {
   return entries.sort((a, b) =>
     days.indexOf(a.day) - days.indexOf(b.day) || minutes(a.startTime) - minutes(b.startTime)
@@ -152,7 +174,7 @@ function sortLessons(entries) {
 }
 
 module.exports = {
-  days, minutes,
+  days, minutes, isBreak, planBreakWeek,
   sameId, isId, fail, className, teachingMode, teachesInClass, assignedSubjects, validSubjectSelections,
   activityOptions, activityName, lessonActivity, lessonSubject, clock, period, checkClashes, sortLessons
 };
