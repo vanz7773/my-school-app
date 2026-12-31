@@ -186,16 +186,31 @@ test('school timetables on a disposable local replica set', { skip: !uri, timeou
     assert.match(vector(await get(f.first, subject)), /WORSHIP/);
     assert.equal(await Timetable.countDocuments({ school: f.school }), 10);
 
-    // A class teacher can leave the break times empty. Both previews must
-    // render the same columns without creating extra timetable entries.
+    // Empty intervals are not breaks. Preview exactly what the teacher saves.
     await create(f, lesson(f.early, english, f.first, 'Tuesday', '09:00', '10:00'));
     await create(f, lesson(f.early, maths, f.first, 'Tuesday', '10:30', '13:00'));
     await create(f, lesson(f.early, english, f.first, 'Tuesday', '13:30', '14:20'));
-    const before = await classView(f, f.early);
     const withGaps = vector(await get(f.first, basic3));
-    assert.equal([...withGaps.matchAll(/>([BREAK])<\/text>/g)].map(m => m[1]).join(''), 'BREAKBREAK');
+    const letters = svg => [...svg.matchAll(/>([BREAK])<\/text>/g)].map(m => m[1]).join('');
+    assert.equal(letters(withGaps), '');
     assert.equal(withGaps, vector(await get(f.admin, basic3)));
-    assert.deepEqual((await classView(f, f.early)).results, before.results);
+    const saved = await call(f.first, 'POST', '/class-teacher', {
+      classId: f.early._id, day: 'Tuesday', activity: 'BREAK', startTime: '10:05', endTime: '10:25'
+    }, 201);
+    const withBreak = vector(await get(f.first, basic3));
+    assert.equal(letters(withBreak), 'BREAK');
+    assert.match(withBreak, /10:05 am/);
+    assert.match(withBreak, /10:25 am/);
+    assert.equal(withBreak, vector(await get(f.admin, basic3)));
+    assert.equal(letters(vector(await get(f.admin, basic3 + '&termId=' + f.other._id))), '');
+    const path = '/' + saved.timetable._id;
+    await call(f.first, 'PUT', path, { startTime: '13:00', endTime: '13:15' });
+    const moved = vector(await get(f.first, basic3));
+    assert.equal(letters(moved), 'BREAK');
+    assert.match(moved, /1:15 pm/);
+    assert.doesNotMatch(moved, /10:05 am|10:25 am/);
+    await call(f.first, 'DELETE', path);
+    assert.equal(vector(await get(f.first, basic3)), withGaps);
 
     await School.updateOne({ _id: f.school }, { $set: { lockedFeatures: ['teacher_timetable_card'] } });
     await get(f.first, subject, 403);

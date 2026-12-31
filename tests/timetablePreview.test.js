@@ -56,14 +56,16 @@ test('two uniform breaks span the whole week, while shared activities only span 
   assert.equal(page.cells.filter(c => c.label === 'Science').length, 15);
 });
 
-test('two gaps between lessons produce full-height BREAK columns in the grid, preview and PDF', async () => {
+test('two saved breaks produce full-height BREAK columns in the grid, preview and PDF', async () => {
   for (const group of [[{ _id: '3', name: 'Basic 3' }], classes]) {
-    const entries = group.flatMap(({ _id }) => [
-      lesson(_id, 'Monday', '09:10', '10:00', 'English'),
-      lesson(_id, 'Monday', '10:30', '11:20', 'Science'),
-      lesson(_id, 'Monday', '11:20', '13:00', 'Mathematics'),
-      lesson(_id, 'Monday', '13:30', '14:20', 'Art')
-    ]);
+    const entries = days.flatMap(day => group.flatMap(({ _id }) => [
+      lesson(_id, day, '09:10', '10:00', 'English'),
+      activity(_id, day, '10:00', '10:30', 'BREAK'),
+      lesson(_id, day, '10:30', '11:20', 'Science'),
+      lesson(_id, day, '11:20', '13:00', 'Mathematics'),
+      activity(_id, day, '13:00', '13:30', 'SECOND BREAK'),
+      lesson(_id, day, '13:30', '14:20', 'Art')
+    ]));
     const [sheet] = timetablePages(buildGrid(group, entries));
     assertComplete(sheet);
     assert.deepEqual(sheet.columns.map(c => c.period), [1, null, 2, 3, null, 4]);
@@ -72,6 +74,7 @@ test('two gaps between lessons produce full-height BREAK columns in the grid, pr
     ]);
     const result = await timetableDocument({ schoolName: 'Example', classes: group, entries });
     const svg = Buffer.from(result.pages[0], 'base64').toString();
+    assert.match(svg, />SECOND BREAK<\/text>/);
     const letters = [...svg.matchAll(/<text x="([^"]+)" y="([^"]+)"[^>]*>([BREAK])<\/text>/g)];
     assert.equal(letters.map(match => match[3]).join(''), 'BREAKBREAK');
     assert.equal(new Set(letters.map(match => match[1])).size, 2);
@@ -80,7 +83,6 @@ test('two gaps between lessons produce full-height BREAK columns in the grid, pr
       assert.ok(block.every((match, i) => !i || Number(match[2]) > Number(block[i - 1][2])));
     }
     assert.equal((await PDFDocument.load(Buffer.from(result.pdfBase64, 'base64'))).getPageCount(), 1);
-    assert.ok(entries.every(item => !item.activity));
   }
 });
 
@@ -99,7 +101,7 @@ test('a free period in one class cannot cover teaching or activities in another 
   }
 });
 
-test('prefer recurring gaps over unfinished periods and count a named break only once', () => {
+test('even recurring gaps stay unmarked and a single saved break stays on its own day', async () => {
   const entries = days.flatMap(day => [
     lesson('a', day, '09:00', '10:00', 'English'),
     lesson('a', day, '10:30', '11:00', 'Science'),
@@ -107,11 +109,60 @@ test('prefer recurring gaps over unfinished periods and count a named break only
     lesson('a', day, '13:30', '14:20', 'Art')
   ]);
   entries.push(lesson('a', 'Monday', '07:00', '07:40', 'Music'));
-  for (const explicit of [[], [activity('a', 'Friday', '10:00', '10:30', 'FIRST BREAK')]]) {
-    const [sheet] = timetablePages(buildGrid(classes, [...entries, ...explicit]));
-    assertComplete(sheet);
-    assert.deepEqual(sheet.cells.filter(c => c.weekly).map(c => c.start), [600, 780]);
-  }
+  const [empty] = timetablePages(buildGrid(classes, entries));
+  assertComplete(empty);
+  assert.ok(empty.cells.every(cell => !cell.rest));
+  assert.deepEqual(empty.columns.map(col => col.period), [1, 2, 3, 4, 5]);
+
+  entries.push(activity('a', 'Friday', '10:00', '10:30', 'FIRST BREAK'));
+  const [sheet] = timetablePages(buildGrid(classes, entries));
+  assertComplete(sheet);
+  assert.deepEqual(sheet.cells.filter(c => c.rest).map(c => [c.r, c.height, c.start, c.end]), [[4, 1, 600, 630]]);
+  const doc = await timetableDocument({ schoolName: 'Example', classes, entries });
+  const svg = Buffer.from(doc.pages[0], 'base64').toString();
+  assert.match(svg, />FIRST BREAK<\/text>/);
+  assert.equal([...svg.matchAll(/>([BREAK])<\/text>/g)].map(m => m[1]).join(''), 'BREAK');
+});
+
+test('only consecutive complete days with the same recorded break merge across days', () => {
+  const entries = days.flatMap(day => classes.flatMap(({ _id }) => [
+    lesson(_id, day, '08:00', '09:00', 'English'),
+    ...(_id === 'a' && day === 'Wednesday' ? [] : [
+      activity(_id, day, '09:15', day === 'Friday' ? '09:45' : '09:35', 'BREAK')
+    ])
+  ]));
+  entries.push(lesson('a', 'Wednesday', '09:15', '09:35', 'Science'));
+  const [sheet] = timetablePages(buildGrid(classes, entries));
+  assertComplete(sheet);
+  assert.deepEqual(sheet.cells.filter(c => c.rest).map(c => [c.r, c.height, c.end]), [
+    [0, 6, 575], [6, 1, 575], [8, 1, 575], [9, 3, 575], [12, 3, 585]
+  ]);
+  assert.equal(sheet.cells.find(c => c.label === 'Science').r, 7);
+});
+
+test('the timetable accepts any number of saved breaks and preserves legacy BREAK entries', () => {
+  const [sheet] = timetablePages(buildGrid(classes, [
+    lesson('a', 'Monday', '08:00', '08:10', 'BREAK'),
+    activity('a', 'Monday', '09:40', '09:55', 'BREAK'),
+    activity('a', 'Monday', '12:10', '12:40', 'LUNCH BREAK')
+  ]));
+  assertComplete(sheet);
+  assert.deepEqual(sheet.cells.filter(c => c.rest).map(c => [c.start, c.end]), [[480, 490], [580, 595], [730, 760]]);
+});
+
+test('one class can have a readable vertical break while the other five continue teaching', async () => {
+  const group = [4, 5, 6, 7, 8, 9].map(n => ({ _id: String(n), name: 'Basic ' + n }));
+  const entries = group.map(({ _id }) => _id === '4'
+    ? activity(_id, 'Friday', '09:25', '09:45', 'BREAK')
+    : lesson(_id, 'Friday', '09:25', '09:45', 'Science'));
+  const result = await timetableDocument({ schoolName: 'Example', classes: group, entries });
+  const svg = Buffer.from(result.pages[0], 'base64').toString();
+  assert.equal(svg.match(/>Science<\/text>/g).length, 5);
+  assert.match(svg, /9:25 am/);
+  assert.match(svg, /9:45 am/);
+  const letters = [...svg.matchAll(/font-size="([^"]+)"[^>]*>([BREAK])<\/text>/g)];
+  assert.equal(letters.map(m => m[2]).join(''), 'BREAK');
+  assert.ok(letters.every(m => Number(m[1]) >= 7));
 });
 
 test('one-off breaks keep their own day and the time between them is not another break', () => {

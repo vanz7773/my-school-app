@@ -10,34 +10,8 @@ const classOrder = label => {
 
 const clean = text => String(text || '').replace(/\s+/g, ' ').trim();
 const isBreak = label => /\bbreak(?:time|\d+)?\b/i.test(label);
-const sameActivity = (a, b) => a?.activity && b.activity && a.label === b.label &&
-  a.start === b.start && a.end === b.end;
-
-// Breaks can be entered as activities or simply left between periods. Only
-// infer a column when a class has periods on both sides on the SAME weekday
-// and no scheduled entry anywhere on this timetable occupies the interval.
-function markBreakColumns(slots, rowCount) {
-  const gaps = [];
-  let recorded = 0;
-  for (const slot of slots) {
-    if (slot.breaks !== slot.count || slot.split) continue;
-    if (slot.count === rowCount) {
-      recorded++;
-      slot.weeklyBreak = true;
-    } else if (slot.gaps) {
-      // A one-off break stays on its own day unless the same gap also
-      // appears between other lessons.
-      gaps.push(slot);
-    }
-  }
-  // Prefer named breaks, then the most frequently repeated gaps, then
-  // shorter ones. An unfinished timetable can have entire lessons missing.
-  gaps.sort((a, b) => b.breaks - a.breaks || b.gaps - a.gaps ||
-    (a.end - a.start) - (b.end - b.start) || a.start - b.start);
-  for (const slot of gaps.slice(0, Math.max(0, 2 - recorded))) {
-    slot.weeklyBreak = true;
-  }
-}
+const sameActivity = (a, b) => a?.activity && b.activity && a.start === b.start && a.end === b.end &&
+  (a.label === b.label || (a.rest && b.rest && a.label.toUpperCase() === b.label.toUpperCase()));
 
 // Adjacent boundaries allow different bells in the same school. A long lesson
 // spans every interval it covers, even when another class changes subject.
@@ -66,7 +40,7 @@ function buildGrid(classes, entries) {
   }
   const times = [...boundaries].sort((a, b) => a - b);
   const index = new Map(times.map((time, i) => [time, i]));
-  const slots = times.slice(1).map((end, i) => ({ start: times[i], end, count: 0, breaks: 0, gaps: 0 }));
+  const slots = times.slice(1).map((end, i) => ({ start: times[i], end, count: 0, breaks: 0 }));
   let staggered = false;
   for (const row of rows) {
     row.lessons.sort((a, b) => a.start - b.start);
@@ -75,65 +49,44 @@ function buildGrid(classes, entries) {
       if (previous && lesson.start < previous.end) {
         fail(409, 'Check overlapping periods for ' + row.label + ' on ' + row.day + ' before previewing.');
       }
-      if (previous && !previous.rest && !lesson.rest && previous.end < lesson.start) {
-        const gap = slots[index.get(previous.end)];
-        if (gap.end === lesson.start) gap.gaps++;
-      }
       previous = lesson;
-      const split = index.get(lesson.end) - index.get(lesson.start) > 1;
-      if (split) staggered = true;
+      if (index.get(lesson.end) - index.get(lesson.start) > 1) staggered = true;
       for (let i = index.get(lesson.start); i < index.get(lesson.end); i++) {
-        const slot = slots[i];
-        slot.count++;
-        if (split) slot.split = true;
-        if (lesson.rest) {
-          slot.breaks++;
-          const label = lesson.label.toUpperCase();
-          slot.breakLabel = slot.breakLabel && slot.breakLabel !== label ? 'BREAK' : label;
-        }
+        slots[i].count++;
+        if (lesson.rest) slots[i].breaks++;
       }
     }
   }
-  markBreakColumns(slots, rows.length);
   let period = 0;
-  const columns = slots.filter(slot => slot.count || slot.weeklyBreak).map(slot => {
-    const { start, end, weeklyBreak, breakLabel } = slot;
-    const breakOnly = weeklyBreak || slot.breaks === slot.count;
+  const columns = slots.filter(slot => slot.count).map(({ start, end, count, breaks }) => {
+    const breakOnly = breaks === count;
     // A staggered bell boundary is not a new school-wide period.
     const number = staggered || breakOnly ? null : ++period;
-    return { start, end, breakOnly, weeklyBreak, breakLabel, period: number };
+    return { start, end, breakOnly, period: number };
   });
   return { rows, columns, classCount: ordered.length };
 }
 
-// Reserve each shared break once for all rows. Other activities can merge
-// across consecutive classes within the same day only.
+// Build cells from saved periods only. A gap never creates a break.
 function pageCells(rows, columns) {
   const cells = [];
   if (!columns.length) return cells;
   const first = columns[0].start, last = columns[columns.length - 1].end;
   const starts = new Map(columns.map((col, i) => [col.start, i]));
   const ends = new Map(columns.map((col, i) => [col.end, i + 1]));
-  columns.forEach((col, c) => {
-    if (col.weeklyBreak) cells.push({
-      r: 0, c, height: rows.length, width: 1, label: 'BREAK',
-      rest: true, activity: true, weekly: true, start: col.start, end: col.end
-    });
-  });
   let above = new Map();
   rows.forEach((row, r) => {
     const current = new Map();
     let c = 0;
     const blanksTo = end => {
       while (c < end) {
-        if (!columns[c].weeklyBreak) cells.push({ r, c, height: 1, width: 1, label: '' });
+        cells.push({ r, c, height: 1, width: 1, label: '' });
         c++;
       }
     };
     for (const lesson of row.lessons) {
       if (lesson.start >= last || lesson.end <= first) continue;
       const start = starts.get(Math.max(first, lesson.start));
-      if (columns[start].weeklyBreak) continue;
       const end = ends.get(Math.min(last, lesson.end));
       blanksTo(start);
       const previous = above.get(start);
@@ -150,11 +103,28 @@ function pageCells(rows, columns) {
     blanksTo(columns.length);
     above = current;
   });
+  // Only merge across days when every class on both days has the same
+  // saved break. A missing day, different time or different label stops it.
+  const perDay = rows.length / days.length;
+  const breaks = new Map();
+  const merged = [];
   for (const cell of cells) {
+    if (cell.rest && cell.height === perDay) {
+      const previous = breaks.get(cell.c);
+      if (sameActivity(previous, cell) && previous.r + previous.height === cell.r) {
+        previous.height += cell.height;
+        previous.weekly = previous.height === rows.length;
+        continue;
+      }
+      breaks.set(cell.c, cell);
+    }
+    merged.push(cell);
+  }
+  for (const cell of merged) {
     if (cell.start < first) cell.label = '‹ ' + cell.label;
     if (cell.end > last) cell.label += ' ›';
   }
-  return cells;
+  return merged;
 }
 
 // Keep all five weekdays together. Split large timetables into balanced groups
