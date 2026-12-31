@@ -15,6 +15,8 @@ const timetableSchema = new mongoose.Schema({
   term: { type: mongoose.Schema.Types.ObjectId, ref: 'Term', default: null },
   // Keep subject as the display label for existing timetable readers.
   activity: { type: String, maxlength: 60 },
+  // Once a Monday break has been filled, keep later weekday exceptions.
+  breakWeekFilled: Boolean,
   subjectId: { type: mongoose.Schema.Types.ObjectId, ref: 'Subject' },
   subject: {
     type: String,

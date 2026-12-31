@@ -4,6 +4,7 @@ const { protect, restrictTo } = require('../middlewares/authMiddleware');
 const {
   getTimetableOptions,
   addTimetableActivity,
+  completeBreakWeeks,
   setTeachingMode,
   createTimetableEntry,
   getTimetablePreview,
@@ -22,6 +23,7 @@ router.get('/preview', protect, restrictTo('admin', 'teacher'), getTimetablePrev
 router.get('/options', protect, restrictTo('admin'), getTimetableOptions);
 router.patch('/settings', protect, restrictTo('admin'), setTeachingMode);
 router.post('/activities', protect, restrictTo('admin', 'teacher'), addTimetableActivity);
+router.post('/breaks/complete', protect, restrictTo('admin', 'teacher'), completeBreakWeeks);
 
 // ✅ Admin: Create timetable entry
 router.post('/', protect, restrictTo('admin'), createTimetableEntry);

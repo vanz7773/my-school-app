@@ -146,6 +146,11 @@ function checkClashes(lesson, candidates) {
   }
 }
 
+function needsBreakWeek(entry) {
+  return entry.day === days[0] && !entry.breakWeekFilled && !entry.teacher && !entry.subjectId &&
+    isBreak(entry.activity || entry.subject);
+}
+
 // The query already limits candidates to this class and the applicable
 // terms. A recurring break covers a term, but a term-only entry cannot
 // satisfy a request to reserve the time in every term.
@@ -174,7 +179,7 @@ function sortLessons(entries) {
 }
 
 module.exports = {
-  days, minutes, isBreak, planBreakWeek,
+  days, minutes, isBreak, needsBreakWeek, planBreakWeek,
   sameId, isId, fail, className, teachingMode, teachesInClass, assignedSubjects, validSubjectSelections,
   activityOptions, activityName, lessonActivity, lessonSubject, clock, period, checkClashes, sortLessons
 };

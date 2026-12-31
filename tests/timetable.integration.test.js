@@ -743,6 +743,70 @@ test('school timetables on a disposable local replica set', { skip: !uri, timeou
     await create(f, { ...slot, classId: a.sevenA._id }, 404);
   });
 
+  await t.test('opening an older Basic 4 timetable fills both breaks through Friday exactly once', async () => {
+    const f = await fixture('Existing breaks');
+    await mode(f, 'subject');
+    const classId = f.four._id;
+    const morning = { school: f.school, class: classId, subject: 'BREAK', activity: 'BREAK',
+      day: 'Monday', startTime: '09:30', endTime: '10:00', term: null };
+    const original = await Timetable.collection.insertMany([
+      morning, { ...morning, day: 'Tuesday', startTime: '9:30 am' },
+      { ...morning, startTime: '12:30', endTime: '13:30' },
+      { ...morning, day: 'Wednesday', subject: 'WORSHIP', activity: 'WORSHIP', startTime: '08:30', endTime: '09:30' },
+      { ...morning, class: f.sevenB._id },
+      { ...morning, term: f.other._id, startTime: '14:00', endTime: '14:15' }
+    ]);
+    const view = await call(f.first, 'GET', '/teacher/class?classId=' + classId);
+    assert.equal(view.timetable.length, 4);
+    assert.equal(view.timetable.filter(row => row.breakWeekPending).length, 2);
+    assert.equal((await classView(f, f.four)).results.length, 4);
+    const complete = (user, extra = {}) => call(user, 'POST', '/breaks/complete', { classId, ...extra });
+    const [admin, teacher] = await Promise.all([complete(f.admin, { termId: 'weekly' }), complete(f.first)]);
+    assert.deepEqual(admin.conflicts, []);
+    assert.deepEqual(admin.timetable, teacher.timetable);
+    assert.equal(admin.timetable.length, 11);
+    assert.ok(!admin.timetable.some(row => row.breakWeekPending));
+    assert.equal(admin.timetable.find(row => row.day === 'Tuesday' && row.startTime === '09:30')._id,
+      String(original.insertedIds[1]));
+    for (const day of ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday']) {
+      const breaks = admin.timetable.filter(row => row.day === day && row.activity === 'BREAK');
+      assert.deepEqual(breaks.map(row => [row.startTime, row.endTime]), [['09:30', '10:00'], ['12:30', '13:30']]);
+      assert.ok(breaks.every(row => !row.teacher && !row.term && row.class._id === String(classId)));
+    }
+    assert.equal((await classView(f, f.sevenB)).results.length, 1);
+    assert.equal(await Timetable.countDocuments({ school: f.school, term: f.other._id }), 1);
+    const friday = teacher.timetable.find(row => row.day === 'Friday');
+    await call(f.first, 'DELETE', '/' + friday._id);
+    const reopened = await complete(f.admin);
+    assert.equal(reopened.timetable.length, 10);
+    assert.ok(!reopened.timetable.some(row => row.breakWeekPending));
+  });
+
+  await t.test('older breaks respect school, editor, term and conflicts without blocking another break', async () => {
+    const f = await fixture('Older term breaks');
+    await mode(f, 'class');
+    const classId = f.five._id;
+    const row = { school: f.school, class: classId, subject: 'BREAK', activity: 'BREAK',
+      day: 'Monday', startTime: '09:30', endTime: '10:00' };
+    await Timetable.collection.insertMany([
+      row, { ...row, term: f.active._id, startTime: '12:30', endTime: '13:30' },
+      { ...row, term: f.other._id, subject: 'READING', activity: 'READING', day: 'Thursday' }
+    ]);
+    const path = '/breaks/complete';
+    await call(f.parent, 'POST', path, { classId }, 403);
+    await call(f.second, 'POST', path, { classId }, 403);
+    await call(f.first, 'POST', path, { classId, termId: 'weekly' }, 403);
+    await call(b.admin, 'POST', path, { classId }, 404);
+    assert.equal((await classView(f, f.five)).results.length, 2);
+    const result = await call(f.first, 'POST', path, { classId });
+    assert.equal(result.conflicts.length, 1);
+    assert.match(result.conflicts[0], /READING.*Thursday/);
+    assert.equal(result.timetable.filter(r => r.startTime === '09:30').length, 1);
+    assert.equal(result.timetable.filter(r => r.term === String(f.active._id)).length, 5);
+    assert.equal(result.timetable.filter(r => r.breakWeekPending).length, 1);
+    assert.equal(await Timetable.countDocuments({ school: f.school, term: f.other._id, activity: 'READING' }), 1);
+  });
+
   await t.test('a later weekday clash aborts the whole break without replacing existing periods', async () => {
     const f = await fixture('Break conflicts');
     const slot = { classId: f.five._id, day: 'Monday', startTime: '09:30', endTime: '10:00', activity: 'BREAK' };

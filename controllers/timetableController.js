@@ -9,7 +9,7 @@ const School = require('../models/School');
 const {
   sameId, isId, fail, className, teachingMode, teachesInClass, assignedSubjects, lessonSubject,
   activityOptions, activityName, lessonActivity, clock, period, checkClashes, sortLessons,
-  days, isBreak, planBreakWeek
+  days, isBreak, needsBreakWeek, planBreakWeek
 } = require('../services/timetable');
 
 const { timetableDocument } = require('../services/timetableDocument');
@@ -76,6 +76,7 @@ async function listLessons(school, term, filters) {
     .lean();
   return sortLessons(entries.map(entry => ({
     ...entry, class: normalizeClass(entry.class),
+    ...(needsBreakWeek(entry) && { breakWeekPending: true }),
     startTime: clock(entry.startTime), endTime: clock(entry.endTime)
   })));
 }
@@ -437,6 +438,59 @@ async function resolveLessonTeacher(user, body, entry, cls, mode, session) {
   return resolved;
 }
 
+async function saveBreakPlan(school, { missing, mondayId }, session) {
+  if (!mondayId) missing[0].breakWeekFilled = true;
+  const inserted = missing.length ? await Timetable.insertMany(missing, { session }) : [];
+  if (!mondayId) return inserted[0];
+  return Timetable.findOneAndUpdate({ _id: mondayId, school },
+    { $set: { breakWeekFilled: true } }, { new: true, session, timestamps: false });
+}
+
+// Older timetables may contain just Monday, or several hand-entered days.
+// Re-read the source periods under the same school lock used for new lessons.
+// Never infer break times from empty periods or accept them from the client.
+exports.completeBreakWeeks = handler(async (req, res) => {
+  const { school, role } = req.user;
+  const classId = recordId(req.body?.classId);
+  const termId = req.body?.termId;
+  if (role === 'teacher' && termId !== undefined) fail(403, 'Only an administrator can select a term.');
+  if (role === 'teacher' && req.school.lockedFeatures?.includes('teacher_timetable_card')) {
+    fail(403, 'Timetables are disabled for teachers at this school.');
+  }
+  const { term, conflicts } = await writeSchedule(school, async (session, settings) => {
+    const cls = await Class.findOne({ school, _id: classId }).select(classFields).session(session).lean();
+    if (!cls) fail(role === 'teacher' ? 403 : 404, 'Class not available.');
+    await checkLessonEditor(req.user, cls, settings, session);
+    const term = await resolveTerm(school, termId, session);
+    // Every-term breaks must also be checked against lessons in other terms.
+    const entries = await Timetable.find({ school, class: classId })
+      .select('day startTime endTime subject activity term teacher subjectId breakWeekFilled')
+      .session(session).lean();
+    const rows = entries.map(entry => ({ ...entry, class: cls }));
+    const conflicts = [];
+    for (const source of rows) {
+      if (!needsBreakWeek(source) || (source.term && !sameId(source.term, term))) continue;
+      const candidates = source.term
+        ? rows.filter(row => !row.term || sameId(row.term, source.term)) : rows;
+      let plan;
+      try {
+        const activity = activityName(source.activity || source.subject);
+        plan = planBreakWeek({
+          school, class: cls._id, teacher: null, term: source.term || null, activity, subject: activity,
+          ...period(source.day, source.startTime, source.endTime)
+        }, candidates);
+      } catch (err) {
+        if (err.status !== 400 && err.status !== 409) throw err;
+        conflicts.push(err.message);
+        continue;
+      }
+      await saveBreakPlan(school, plan, session);
+    }
+    return { term, conflicts };
+  });
+  res.json({ success: true, conflicts, timetable: await listLessons(school, term, { class: classId }) });
+});
+
 async function saveLesson(req, res) {
   const { user, body = {} } = req;
   const { school } = user;
@@ -494,13 +548,13 @@ async function saveLesson(req, res) {
       .session(session).lean();
     let record;
     if (breakWeek) {
-      const { missing, mondayId } = planBreakWeek(lesson, candidates);
-      const inserted = missing.length ? await Timetable.insertMany(missing, { session }) : [];
-      record = mondayId ? await loadEntry(String(mondayId), school, session) : inserted[0];
+      record = await saveBreakPlan(school, planBreakWeek(lesson, candidates), session);
     } else {
       checkClashes(lesson, candidates);
       record = entry || new Timetable();
       record.set(lesson);
+      // Editing a single period is not a request to copy it to other days.
+      if (entry && lesson.day === days[0] && isBreak(activity)) record.breakWeekFilled = true;
       await record.save({ session });
     }
     if (activity) await rememberActivity(settings, activity, session);
